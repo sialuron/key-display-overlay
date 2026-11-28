@@ -12,6 +12,12 @@ logs/
 *.jsonl
 *.log
 
+# PyInstaller build outputs
+build/
+dist/
+release_pkg/
+*.zip
+
 # OS files
 .DS_Store
 Thumbs.db

@@ -22,7 +22,27 @@
 
 ---
 
-## Windows でのセットアップと起動手順
+## Windows EXE 版の使い方（Python 不要・おすすめ）
+
+単体実行ファイル **`NGSKeyDisplayOverlay.exe`** として利用できます。
+
+- **黒いコンソール窓なし**で起動
+- **管理者権限（UAC）を自動で要求**（PSO2:NGS フォーカス中の Raw Input 受信にそのまま対応）
+- 設定ファイル（`overlay_config.json`）と `presets/` は **`.exe` と同じフォルダ**に自動保存
+
+### 入手方法 A: GitHub Actions から自動ビルド済み EXE をダウンロード
+
+1. GitHub リポジトリの **「Actions」** タブ → **「Build Windows EXE」** の最新実行を開く
+2. 下部の **Artifacts** から **`NGSKeyDisplayOverlay-win64`** をダウンロードして解凍
+3. PSO2:NGS を **「仮想フルスクリーン」**（またはウィンドウ）にし、**`NGSKeyDisplayOverlay.exe`** をダブルクリックして起動
+
+### 入手方法 B: 手元の Windows PC で自分で EXE をビルドする
+
+リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、テスト実行から `dist\NGSKeyDisplayOverlay.exe` の生成まで自動完了します。
+
+---
+
+## Python から直接実行する場合（開発・カスタマイズ向け）
 
 ### 1. PSO2:NGS 側の設定（必須）
 

@@ -14,8 +14,9 @@ import re
 from typing import Iterable
 
 from .models import KeyBadge
+from .paths import ensure_bundled_presets_copied, get_default_presets_dir
 
-DEFAULT_PRESETS_DIR = Path(__file__).resolve().parent.parent / "presets"
+DEFAULT_PRESETS_DIR = get_default_presets_dir()
 
 BACK_PALETTE_MODE_HOLD = "hold"
 BACK_PALETTE_MODE_TOGGLE = "toggle"
@@ -354,7 +355,10 @@ class PresetManager:
     """`presets/*.json` を読み書き・切替管理するマネージャ。"""
 
     def __init__(self, presets_dir: Path | str | None = None) -> None:
-        self.presets_dir = Path(presets_dir) if presets_dir else DEFAULT_PRESETS_DIR
+        if presets_dir is None:
+            self.presets_dir = ensure_bundled_presets_copied(get_default_presets_dir())
+        else:
+            self.presets_dir = Path(presets_dir)
         self._presets: dict[str, ActionPreset] = {}
         self.reload()
 

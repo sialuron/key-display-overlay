@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "overlay_config.json"
+from .paths import get_default_config_path
+
+DEFAULT_CONFIG_PATH = get_default_config_path()
 
 
 FONT_SIZE_MIN = 9

@@ -1,0 +1,64 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-build.txt
+
+      - name: Run unit tests on Windows
+        run: python -m unittest discover -s key_overlay/tests -v
+
+      - name: Build single-file Windows EXE (PyInstaller)
+        run: pyinstaller --clean --noconfirm key_display_overlay.spec
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          $pkgDir = "release_pkg"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item "dist\NGSKeyDisplayOverlay.exe" "$pkgDir\"
+          Copy-Item "README.md" "$pkgDir\"
+          Copy-Item -Recurse "presets" "$pkgDir\presets"
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath "NGSKeyDisplayOverlay-win64.zip" -Force
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NGSKeyDisplayOverlay-win64
+          path: |
+            dist/NGSKeyDisplayOverlay.exe
+            NGSKeyDisplayOverlay-win64.zip
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/NGSKeyDisplayOverlay.exe
+            NGSKeyDisplayOverlay-win64.zip
+          generate_release_notes: true

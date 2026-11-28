@@ -63,21 +63,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _safe_print(msg: str, *, err: bool = False) -> None:
+    stream = sys.stderr if err else sys.stdout
+    if stream is not None:
+        print(msg, file=stream)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
-        print(
+        _safe_print(
             "PySide6 がインストールされていません。以下を実行してください:\n"
             "  pip install -r requirements.txt",
-            file=sys.stderr,
+            err=True,
         )
         raise SystemExit(1) from exc
 
+    from .paths import ensure_bundled_presets_copied
     from .ui.overlay_window import KeyOverlayWindow
+
+    ensure_bundled_presets_copied()
 
     config = OverlayConfig.load(args.config)
     if args.edit:
@@ -103,21 +112,23 @@ def main(argv: list[str] | None = None) -> int:
     manager = InputManager()
     if args.demo or sys.platform != "win32":
         if not args.demo and sys.platform != "win32":
-            print(
+            _safe_print(
                 "[Info] 非 Windows 環境のため、デモ入力モード (--demo) で起動します。",
-                file=sys.stderr,
+                err=True,
             )
         else:
-            print("[Info] デモ入力モード (--demo) で起動しました。")
+            _safe_print("[Info] デモ入力モード (--demo) で起動しました。")
         manager.register(DemoInputProvider(loop=True))
     elif args.backend == "poll":
-        print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz)")
+        _safe_print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz)")
         manager.register(WindowsPollingInputProvider(capture_keyboard=True, capture_mouse=True))
     else:
         admin = is_running_as_admin()
-        print(f"[Info] 入力バックエンド: Windows Raw Input API (管理者権限: {'ON' if admin else 'OFF'})")
+        _safe_print(
+            f"[Info] 入力バックエンド: Windows Raw Input API (管理者権限: {'ON' if admin else 'OFF'})"
+        )
         if not admin:
-            print(
+            _safe_print(
                 "[Hint] PSO2:NGS フォーカス中にキーが反応しない場合は、"
                 "PowerShell を「管理者として実行」して起動するか、`--backend poll` をお試しください。"
             )
@@ -129,6 +140,14 @@ def main(argv: list[str] | None = None) -> int:
         manager.start_all(window.enqueue_event)
         window.show()
         return app.exec()
+    except Exception as exc:
+        _safe_print(f"[Error] 起動に失敗しました: {exc}", err=True)
+        QMessageBox.critical(
+            None,
+            "NGS Key Display Overlay - 起動エラー",
+            f"入力監視の開始に失敗しました。\n\n詳細: {exc}",
+        )
+        return 1
     finally:
         manager.stop_all()
         if event_logger is not None:
