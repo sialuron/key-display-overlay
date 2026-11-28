@@ -53,6 +53,7 @@ jobs:
           $pkgDir = "release_pkg"
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
           Copy-Item "dist\$exeName" "$pkgDir\"
+          Copy-Item "使い方説明書.pdf" "$pkgDir\"
           Copy-Item "使い方説明書.md" "$pkgDir\"
           Copy-Item "README.md" "$pkgDir\"
           Copy-Item -Recurse "presets" "$pkgDir\presets"
