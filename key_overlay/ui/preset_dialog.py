@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -72,19 +74,27 @@ class PresetEditorDialog(QDialog):
         top_row.addWidget(btn_del)
         root.addLayout(top_row)
 
-        # 表示名 & 裏パレット切替方式
-        meta_row = QHBoxLayout()
-        meta_row.addWidget(QLabel("表示名:"))
+        # 表示名
+        name_row = QHBoxLayout()
+        name_row.addWidget(QLabel("表示名:"))
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("例: PSO2:NGS ハンター用")
-        meta_row.addWidget(self._name_edit, 1)
+        name_row.addWidget(self._name_edit, 1)
+        root.addLayout(name_row)
 
-        meta_row.addWidget(QLabel("裏パレット切替方式:"))
-        self._mode_combo = QComboBox()
-        self._mode_combo.addItem("押しっぱなし（ホールド）", BACK_PALETTE_MODE_HOLD)
-        self._mode_combo.addItem("押すたびに切替（トグル）", BACK_PALETTE_MODE_TOGGLE)
-        meta_row.addWidget(self._mode_combo)
-        root.addLayout(meta_row)
+        # 裏パレット切替方式（ラジオボタン: 長押し / 1回押し切替）
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("裏パレット切替方式:"))
+        self._mode_group = QButtonGroup(self)
+        self._radio_hold = QRadioButton("長押し（押している間だけ裏パレット）")
+        self._radio_toggle = QRadioButton("1回押し切替（押すたびに表⇔裏を切替）")
+        self._radio_hold.setChecked(True)
+        self._mode_group.addButton(self._radio_hold)
+        self._mode_group.addButton(self._radio_toggle)
+        mode_row.addWidget(self._radio_hold)
+        mode_row.addWidget(self._radio_toggle)
+        mode_row.addStretch(1)
+        root.addLayout(mode_row)
 
         # ヒント
         hint = QLabel(
@@ -163,6 +173,7 @@ class PresetEditorDialog(QDialog):
         else:
             self._current_preset_id = None
             self._name_edit.clear()
+            self._radio_hold.setChecked(True)
             self._table.setRowCount(0)
 
     def _on_combo_changed(self, index: int) -> None:
@@ -177,8 +188,10 @@ class PresetEditorDialog(QDialog):
         self._current_preset_id = preset_id
         self._name_edit.setText(preset.name)
 
-        mode_idx = self._mode_combo.findData(preset.back_palette_mode)
-        self._mode_combo.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        if preset.back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
+            self._radio_toggle.setChecked(True)
+        else:
+            self._radio_hold.setChecked(True)
 
         switch_norm_set = preset.normalized_switch_codes
 
@@ -224,7 +237,11 @@ class PresetEditorDialog(QDialog):
         existing = self._manager.get(preset_id)
         description = existing.description if existing else ""
         name = self._name_edit.text().strip() or preset_id
-        mode = str(self._mode_combo.currentData() or BACK_PALETTE_MODE_HOLD)
+        mode = (
+            BACK_PALETTE_MODE_TOGGLE
+            if self._radio_toggle.isChecked()
+            else BACK_PALETTE_MODE_HOLD
+        )
 
         bindings: dict[str, str] = {}
         back_bindings: dict[str, str] = {}
