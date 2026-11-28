@@ -224,7 +224,10 @@ class KeyOverlayWindow(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        if self._click_through:
+        # Windows では Win32 API (WS_EX_TRANSPARENT / WS_EX_NOACTIVATE) で動的に切り替える。
+        # Qt 側に WindowTransparentForInput を付けると、ロック解除後も Qt 内部の WM_NCHITTEST が
+        # HTTRANSPARENT を返し続けてドラッグ・クリックできなくなるため非 Windows のみ使用する。
+        if sys.platform != "win32" and self._click_through:
             flags |= Qt.WindowType.WindowTransparentForInput
             flags |= Qt.WindowType.WindowDoesNotAcceptFocus
         self.setWindowFlags(flags)
@@ -237,6 +240,7 @@ class KeyOverlayWindow(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._apply_click_through_style()
+        QTimer.singleShot(0, self._apply_click_through_style)
         self._sync_layout_metrics()
         self._sync_lock_button(show=True)
 
@@ -400,6 +404,8 @@ class KeyOverlayWindow(QWidget):
             self._hovered_btn = None
             self.unsetCursor()
             self._save_geometry_and_config()
+        else:
+            self.raise_()
         self._sync_lock_button()
         self.update()
 
