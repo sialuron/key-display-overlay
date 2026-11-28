@@ -41,18 +41,28 @@ pip install -r requirements.txt
 ### 3. 起動方法
 
 ```powershell
-# 通常起動（キーボード＋マウスを Raw Input で監視・クリック透過 ON）
+# 通常起動（Raw Input API：ホイール含め全対応。管理者権限ゲーム中は管理者実行が必要）
 python run_key_overlay.py
+
+# 通常権限のまま試す代替バックエンド（GetAsyncKeyState 120Hz ポーリング）
+python run_key_overlay.py --backend poll
 
 # 最初の位置決めをしやすい「配置調整モード」で起動
 python run_key_overlay.py --edit
 
-# デモ操作を再生しながら見た目・位置を確認
+# デモ操作を再生しながら見た目・位置を確認（※勝手にデモ入力が流れます）
 python run_key_overlay.py --demo --edit
 
 # 入力ログを JSONL にも保存する場合（将来の解析連携用）
 python run_key_overlay.py --log-jsonl logs/input_session.jsonl
 ```
+
+### ゲーム画面フォーカス中にキーが反応しない場合
+
+PSO2:NGS はアンチチート保護のため**管理者権限**で動作しており、Windows のセキュリティ仕様（UIPI）により、通常権限のウィンドウには `WM_INPUT`（Raw Input）メッセージが届きません。以下のいずれかをお試しください。
+
+1. **通常権限のまま試す（推奨テスト①）**: `python run_key_overlay.py --backend poll`（`GetAsyncKeyState` 読み取り専用ポーリング。マウスホイール以外は取得可能）
+2. **Raw Input をそのまま使う（推奨テスト②）**: PowerShell を **「管理者として実行」** で開いて `python run_key_overlay.py` を起動（マウスホイール含め全対応）
 
 ### 4. 操作方法（タスクトレイ）
 
