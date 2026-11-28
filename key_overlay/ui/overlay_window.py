@@ -209,6 +209,7 @@ class KeyOverlayWindow(QWidget):
         self._topmost_tick = 0
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
+        self._quit_btn_rect = QRect()
         self._hovered_btn: str | None = None
 
         self._setup_window()
@@ -594,6 +595,9 @@ class KeyOverlayWindow(QWidget):
             if self._font_plus_rect.contains(pos):
                 self._change_font_size(1)
                 return
+            if self._quit_btn_rect.contains(pos):
+                self._on_quit()
+                return
             if (
                 pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
                 and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
@@ -626,6 +630,9 @@ class KeyOverlayWindow(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._font_plus_rect.contains(pos):
             hovered = "plus"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._quit_btn_rect.contains(pos):
+            hovered = "quit"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif (
             pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
@@ -671,7 +678,7 @@ class KeyOverlayWindow(QWidget):
             panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
             painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
 
-        # 配置調整モードの枠線・ガイド・フォントサイズボタン（ロック時はすべて非表示）
+        # 配置調整モードの枠線・ガイド・フォントサイズ＆終了ボタン（ロック時はすべて非表示）
         top_y = 8
         btn_reserve = _LOCK_BTN_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
@@ -694,7 +701,7 @@ class KeyOverlayWindow(QWidget):
             )
             top_y += _LOCK_BTN_HEIGHT + 6
 
-            # フォントサイズ変更ツールバー（配置調整中のみ表示）
+            # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
             top_y = self._paint_edit_toolbar(painter, top_y, rect.width())
 
             # 右下リサイズハンドル
@@ -705,6 +712,7 @@ class KeyOverlayWindow(QWidget):
         else:
             self._font_minus_rect = QRect()
             self._font_plus_rect = QRect()
+            self._quit_btn_rect = QRect()
             self._hovered_btn = None
 
         # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
@@ -744,7 +752,7 @@ class KeyOverlayWindow(QWidget):
         painter.end()
 
     def _paint_edit_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
-        """配置調整モード専用のフォントサイズ調整＆最大行数表示バーを描画する。"""
+        """配置調整モード専用のフォントサイズ調整・最大行数・終了ボタンバーを描画する。"""
         bar_h = 28
         bar_rect = QRectF(8, top_y, width - 16, bar_h)
         bar_path = QPainterPath()
@@ -797,11 +805,24 @@ class KeyOverlayWindow(QWidget):
             enabled=can_grow,
             hovered=self._hovered_btn == "plus",
         )
-        x += btn_w + 8
+        x += btn_w + 6
 
-        # 右端にリサイズ連動の最大行数を表示
-        remain_w = int(bar_rect.right()) - x - 6
-        if remain_w >= 46:
+        # 右端に終了ボタン（配置調整中のみ表示）
+        quit_w = 46
+        quit_x = int(bar_rect.right()) - quit_w - 4
+        self._quit_btn_rect = QRect(quit_x, btn_y, quit_w, btn_h)
+        self._draw_toolbar_button(
+            painter,
+            self._quit_btn_rect,
+            "終了",
+            enabled=True,
+            hovered=self._hovered_btn == "quit",
+            danger=True,
+        )
+
+        # 中央の余白にリサイズ連動の最大行数を表示
+        remain_w = quit_x - x - 6
+        if remain_w >= 48:
             info_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
             painter.setFont(info_font)
             painter.setPen(QColor("#7DD3FC"))
@@ -821,6 +842,7 @@ class KeyOverlayWindow(QWidget):
         *,
         enabled: bool,
         hovered: bool,
+        danger: bool = False,
     ) -> None:
         path = QPainterPath()
         path.addRoundedRect(QRectF(rect), 4, 4)
@@ -828,6 +850,10 @@ class KeyOverlayWindow(QWidget):
             bg = QColor(30, 41, 59, 120)
             border = QColor(71, 85, 105, 120)
             fg = QColor("#475569")
+        elif danger:
+            bg = QColor(220, 38, 38, 240) if hovered else QColor(127, 29, 29, 225)
+            border = QColor("#FCA5A5") if hovered else QColor("#F87171")
+            fg = QColor("#FFFFFF")
         elif hovered:
             bg = QColor(14, 165, 233, 230)
             border = QColor("#7DD3FC")
