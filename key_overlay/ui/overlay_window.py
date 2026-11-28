@@ -12,6 +12,7 @@ from pathlib import Path
 import queue
 import sys
 import time
+from typing import Callable
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
@@ -32,7 +33,11 @@ from ..config import OverlayConfig
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
 from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory
-from ..win32_window import apply_overlay_window_style, keep_window_topmost
+from ..win32_window import (
+    apply_floating_button_style,
+    apply_overlay_window_style,
+    keep_window_topmost,
+)
 
 # カテゴリ別カラーパレット: (通常背景, 押下中背景, 枠線色, 文字色)
 _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
@@ -45,6 +50,9 @@ _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
 }
 
 _RESIZE_HANDLE_SIZE = 18
+_LOCK_BTN_WIDTH = 76
+_LOCK_BTN_HEIGHT = 28
+_LOCK_BTN_GAP = 6
 
 
 def _create_tray_icon() -> QIcon:
@@ -64,6 +72,101 @@ def _create_tray_icon() -> QIcon:
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "K")
     painter.end()
     return QIcon(pixmap)
+
+
+class LockToggleOverlayButton(QWidget):
+    """ロック中でも常時クリック可能な独立フローティング切替ボタン。
+
+    メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
+    右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
+    """
+
+    def __init__(
+        self,
+        *,
+        font_family: str,
+        on_toggle: Callable[[], None],
+        on_context_menu: Callable[[QPoint], None],
+    ) -> None:
+        super().__init__()
+        self._font_family = font_family
+        self._on_toggle = on_toggle
+        self._on_context_menu = on_context_menu
+        self._locked = True
+        self._hovered = False
+
+        self.setWindowTitle("NGS Key Display Lock Toggle")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setFixedSize(_LOCK_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("左クリック: ロック / 解除切替\n右クリック: 設定メニュー")
+
+    def set_locked(self, locked: bool) -> None:
+        self._locked = locked
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_floating_button_style(int(self.winId()))
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self._hovered = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        self._hovered = False
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_toggle()
+        elif event.button() == Qt.MouseButton.RightButton:
+            self._on_context_menu(event.globalPosition().toPoint())
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 6, 6)
+
+        if self._locked:
+            if self._hovered:
+                bg = QColor(14, 116, 144, 235)
+                border = QColor("#38BDF8")
+                text_color = QColor("#FFFFFF")
+                label = "🔓 解除"
+            else:
+                bg = QColor(15, 23, 42, 130)
+                border = QColor(148, 163, 184, 120)
+                text_color = QColor(203, 213, 225, 190)
+                label = "🔒 ロック"
+        else:
+            bg = QColor(2, 132, 199, 245 if self._hovered else 220)
+            border = QColor("#7DD3FC")
+            text_color = QColor("#FFFFFF")
+            label = "🔒 完了"
+
+        painter.fillPath(path, bg)
+        painter.setPen(QPen(border, 1.3))
+        painter.drawPath(path)
+
+        font = QFont(self._font_family, 9, QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.setPen(text_color)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+        painter.end()
 
 
 class KeyOverlayWindow(QWidget):
@@ -92,6 +195,12 @@ class KeyOverlayWindow(QWidget):
 
         self._setup_window()
         self._setup_tray()
+        self._lock_button = LockToggleOverlayButton(
+            font_family=self.config.font_family,
+            on_toggle=self._on_lock_button_clicked,
+            on_context_menu=self._on_lock_button_context_menu,
+        )
+        self._lock_button.set_locked(self._click_through)
         self._setup_timers()
 
     def enqueue_event(self, event: InputEvent) -> None:
@@ -112,11 +221,46 @@ class KeyOverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
-        self.setMinimumSize(200, 160)
+        self.setMinimumSize(220, 160)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._apply_click_through_style()
+        self._sync_lock_button(show=True)
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._sync_lock_button()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_lock_button()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._lock_button.hide()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._lock_button.close()
+        super().closeEvent(event)
+
+    def _sync_lock_button(self, *, show: bool = False) -> None:
+        btn_x = self.x() + self.width() - _LOCK_BTN_WIDTH - 8
+        btn_y = self.y() + 8
+        self._lock_button.move(btn_x, btn_y)
+        self._lock_button.set_locked(self._click_through)
+        if show or self.isVisible():
+            if not self._lock_button.isVisible():
+                self._lock_button.show()
+            keep_window_topmost(int(self._lock_button.winId()))
+
+    def _on_lock_button_clicked(self) -> None:
+        next_edit = self._click_through
+        self._act_edit_mode.setChecked(next_edit)
+        self._on_toggle_edit_mode(next_edit)
+
+    def _on_lock_button_context_menu(self, global_pos: QPoint) -> None:
+        self._tray_menu.popup(global_pos)
 
     def _apply_click_through_style(self) -> None:
         hwnd = int(self.winId())
@@ -224,6 +368,7 @@ class KeyOverlayWindow(QWidget):
         self._apply_click_through_style()
         if self._click_through:
             self._save_geometry_and_config()
+        self._sync_lock_button()
         self.update()
 
     def _on_toggle_wasd_direction(self, checked: bool) -> None:
@@ -262,6 +407,7 @@ class KeyOverlayWindow(QWidget):
 
     def _on_quit(self) -> None:
         self._save_geometry_and_config()
+        self._lock_button.close()
         self._tray.hide()
         app = QApplication.instance()
         if app is not None:
@@ -299,6 +445,8 @@ class KeyOverlayWindow(QWidget):
             self._topmost_tick = 0
             if self._click_through:
                 keep_window_topmost(int(self.winId()))
+            if self._lock_button.isVisible():
+                keep_window_topmost(int(self._lock_button.winId()))
 
     # --- 配置調整モード時のドラッグ移動・リサイズ ---
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -328,7 +476,7 @@ class KeyOverlayWindow(QWidget):
         global_pos = event.globalPosition().toPoint()
         if self._resizing:
             delta = global_pos - self._resize_start_pos
-            new_w = max(200, self._resize_start_size[0] + delta.x())
+            new_w = max(220, self._resize_start_size[0] + delta.x())
             new_h = max(160, self._resize_start_size[1] + delta.y())
             self.resize(new_w, new_h)
         elif self._dragging:
@@ -358,24 +506,28 @@ class KeyOverlayWindow(QWidget):
             panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
             painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
 
-        # 配置調整モードの枠線とガイド表示
+        # 配置調整モードの枠線とガイド表示（右上にフローティング切替ボタン領域を確保）
         top_y = 8
+        btn_reserve = _LOCK_BTN_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
             pen = QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 10, 10)
 
-            banner_rect = QRect(10, top_y, rect.width() - 20, 24)
-            painter.fillRect(banner_rect, QColor(14, 165, 233, 200))
+            banner_w = max(80, rect.width() - 16 - btn_reserve)
+            banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
+            banner_path = QPainterPath()
+            banner_path.addRoundedRect(banner_rect, 6, 6)
+            painter.fillPath(banner_path, QColor(14, 165, 233, 195))
             banner_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
             painter.setFont(banner_font)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(
                 banner_rect,
                 Qt.AlignmentFlag.AlignCenter,
-                "配置調整中: ドラッグ移動 / 右下リサイズ / 右クリックでロック",
+                "調整中: ドラッグ移動 / 右下リサイズ",
             )
-            top_y += 30
+            top_y += _LOCK_BTN_HEIGHT + 6
 
             # 右下リサイズハンドル
             painter.setPen(QPen(QColor("#38BDF8"), 2.0))
@@ -383,9 +535,18 @@ class KeyOverlayWindow(QWidget):
             painter.drawLine(w - 14, h - 4, w - 4, h - 14)
             painter.drawLine(w - 9, h - 4, w - 4, h - 9)
 
-        # 現在押下中バー
+        # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
         if self.config.show_current_pressed_bar:
-            top_y = self._paint_current_pressed_bar(painter, top_y, rect.width())
+            reserve_right = btn_reserve if self._click_through else 0
+            top_y = self._paint_current_pressed_bar(
+                painter,
+                top_y,
+                rect.width(),
+                reserve_right=reserve_right,
+            )
+        elif self._click_through:
+            # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
+            top_y += _LOCK_BTN_HEIGHT + 6
 
         # 格ゲー風キー履歴リスト描画
         entries = self.engine.entries
@@ -410,17 +571,26 @@ class KeyOverlayWindow(QWidget):
 
         painter.end()
 
-    def _paint_current_pressed_bar(self, painter: QPainter, top_y: int, width: int) -> int:
-        bar_h = 28
+    def _paint_current_pressed_bar(
+        self,
+        painter: QPainter,
+        top_y: int,
+        width: int,
+        *,
+        reserve_right: int = 0,
+    ) -> int:
+        bar_h = _LOCK_BTN_HEIGHT
         pressed = self.engine.get_pressed_badges()
 
-        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        bar_w = max(100, width - 16 - reserve_right)
+        bar_rect = QRectF(8, top_y, bar_w, bar_h)
         path = QPainterPath()
         path.addRoundedRect(bar_rect, 6, 6)
         painter.fillPath(path, QColor(15, 23, 42, 165))
         painter.setPen(QPen(QColor(148, 163, 184, 90), 1.0))
         painter.drawPath(path)
 
+        max_x = int(bar_rect.right()) - 6
         x = 14
         label_font = QFont(self.config.font_family, max(9, self.config.font_size - 3), QFont.Weight.Bold)
         painter.setFont(label_font)
@@ -430,7 +600,7 @@ class KeyOverlayWindow(QWidget):
 
         if not pressed:
             painter.setPen(QColor("#64748B"))
-            painter.drawText(QRect(x, top_y, width - x - 12, bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
+            painter.drawText(QRect(x, top_y, max(10, max_x - x), bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
         else:
             badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 2), QFont.Weight.Bold)
             for badge in pressed:
@@ -445,7 +615,7 @@ class KeyOverlayWindow(QWidget):
                     alpha=self.config.opacity,
                 )
                 x += w_used + 5
-                if x > width - 36:
+                if x > max_x - 28:
                     break
 
         return top_y + bar_h + 6

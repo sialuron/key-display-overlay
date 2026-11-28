@@ -79,6 +79,58 @@ def apply_overlay_window_style(hwnd: int, *, click_through: bool) -> bool:
     return True
 
 
+def apply_floating_button_style(hwnd: int) -> bool:
+    """ロック切替ボタン用の独立ウィンドウに最前面・非アクティブ・クリック可能スタイルを適用する。
+
+    メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリックを貫通させつつ、
+    この小さなボタンウィンドウだけはクリックを受け取れるようにする。
+    """
+    if sys.platform != "win32" or not hwnd:
+        return False
+
+    user32 = ctypes.windll.user32
+    if hasattr(user32, "GetWindowLongPtrW"):
+        get_long = user32.GetWindowLongPtrW
+        set_long = user32.SetWindowLongPtrW
+        long_type = ctypes.c_ssize_t
+    else:
+        get_long = user32.GetWindowLongW
+        set_long = user32.SetWindowLongW
+        long_type = ctypes.c_int32
+
+    get_long.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    get_long.restype = long_type
+    set_long.argtypes = [ctypes.c_void_p, ctypes.c_int32, long_type]
+    set_long.restype = long_type
+
+    user32.SetWindowPos.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+    ]
+    user32.SetWindowPos.restype = ctypes.c_int32
+
+    style = int(get_long(hwnd, GWL_EXSTYLE))
+    style |= WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    style &= ~WS_EX_TRANSPARENT
+
+    set_long(hwnd, GWL_EXSTYLE, style)
+    user32.SetWindowPos(
+        hwnd,
+        ctypes.c_void_p(HWND_TOPMOST),
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+    return True
+
+
 def keep_window_topmost(hwnd: int) -> bool:
     """仮想フルスクリーン切替時でも最前面表示を維持するための軽量リフレッシュ。"""
     if sys.platform != "win32" or not hwnd:
