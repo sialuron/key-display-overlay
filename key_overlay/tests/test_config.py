@@ -1,0 +1,121 @@
+"""OverlayConfig・JsonlInputLogger・InputManager のユニットテスト。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from key_overlay.config import OverlayConfig
+from key_overlay.logger import JsonlInputLogger
+from key_overlay.models import DeviceType, InputAction, InputEvent
+from key_overlay.providers.base import EventCallback, InputManager, InputProvider
+
+
+class _DummyProvider(InputProvider):
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self.started = False
+        self.stopped = False
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def device_types(self) -> tuple[DeviceType, ...]:
+        return (DeviceType.VIRTUAL,)
+
+    def start(self, callback: EventCallback) -> None:
+        self.started = True
+        callback(
+            InputEvent(
+                device_type=DeviceType.VIRTUAL,
+                code="KEY_Q",
+                label="Q",
+                action=InputAction.PRESS,
+                timestamp=1.0,
+            )
+        )
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+class TestConfigAndUtils(unittest.TestCase):
+    def test_config_save_load_and_clamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "overlay_config.json"
+            cfg = OverlayConfig(
+                x=120,
+                y=240,
+                width=50,  # 下限 200 に丸められる
+                opacity=5.0,  # 上限 1.0 に丸められる
+                key_aliases={"MOUSE_MB4": "武器PA"},
+            )
+            cfg.save(cfg_path)
+
+            loaded = OverlayConfig.load(cfg_path)
+            self.assertEqual(loaded.x, 120)
+            self.assertEqual(loaded.y, 240)
+            self.assertEqual(loaded.width, 200)
+            self.assertEqual(loaded.opacity, 1.0)
+            self.assertEqual(loaded.resolve_label("MOUSE_MB4", "MB4"), "武器PA")
+
+    def test_broken_config_falls_back_to_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "broken.json"
+            cfg_path.write_text("{invalid json", encoding="utf-8")
+            loaded = OverlayConfig.load(cfg_path)
+            self.assertEqual(loaded.max_rows, OverlayConfig().max_rows)
+
+    def test_jsonl_logger_writes_valid_jsonl(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "events.jsonl"
+            logger = JsonlInputLogger(log_path)
+            logger.open()
+            logger.write(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code="KEY_E",
+                    label="E",
+                    action=InputAction.PRESS,
+                    timestamp=100.0,
+                )
+            )
+            logger.write(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code="KEY_E",
+                    label="E",
+                    action=InputAction.RELEASE,
+                    timestamp=100.25,
+                )
+            )
+            logger.close()
+
+            lines = log_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2)
+            second = json.loads(lines[1])
+            self.assertEqual(second["code"], "KEY_E")
+            self.assertEqual(second["rel_sec"], 0.25)
+
+    def test_input_manager_lifecycle(self) -> None:
+        received: list[InputEvent] = []
+        p1 = _DummyProvider("p1")
+        p2 = _DummyProvider("p2")
+        mgr = InputManager()
+        mgr.register(p1)
+        mgr.register(p2)
+
+        mgr.start_all(received.append)
+        self.assertTrue(p1.started and p2.started)
+        self.assertEqual(len(received), 2)
+
+        mgr.stop_all()
+        self.assertTrue(p1.stopped and p2.stopped)
+
+
+if __name__ == "__main__":
+    unittest.main()

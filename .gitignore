@@ -1,0 +1,17 @@
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# User-specific local overlay settings & recorded input logs
+key_overlay/overlay_config.json
+overlay_config.json
+logs/
+*.jsonl
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

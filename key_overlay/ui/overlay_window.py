@@ -1,0 +1,569 @@
+"""PySide6 製の格ゲー風キーディスプレイ透過オーバーレイウィンドウ。
+
+主な機能:
+- 最前面・背景完全透過・クリック透過（Win32 拡張スタイル併用）
+- 60fps QPainter カスタム描画（低負荷・高視認性バッジ）
+- システムトレイ常駐メニューからの設定切替・配置調整モード（ドラッグ移動＆リサイズ）
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import queue
+import sys
+import time
+
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+
+from ..config import OverlayConfig
+from ..history import KeyHistoryEngine
+from ..logger import JsonlInputLogger
+from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory
+from ..win32_window import apply_overlay_window_style, keep_window_topmost
+
+# カテゴリ別カラーパレット: (通常背景, 押下中背景, 枠線色, 文字色)
+_CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
+    KeyCategory.MOVEMENT: ("#D90C2438", "#F00EA5E9", "#38BDF8", "#E0F2FE"),
+    KeyCategory.MOUSE: ("#D93B1F06", "#F0D97706", "#F59E0B", "#FEF3C7"),
+    KeyCategory.WHEEL: ("#D9063326", "#F010B981", "#34D399", "#D1FAE5"),
+    KeyCategory.MODIFIER: ("#D9261645", "#F07C3AED", "#A78BFA", "#EDE9FE"),
+    KeyCategory.ACTION: ("#D9182030", "#F0475569", "#94A3B8", "#F8FAFC"),
+    KeyCategory.GAMEPAD: ("#D93F1025", "#F0E11D48", "#FB7185", "#FFE4E6"),
+}
+
+_RESIZE_HANDLE_SIZE = 18
+
+
+def _create_tray_icon() -> QIcon:
+    """外部画像ファイル不要でシステムトレイ用アイコンを動的生成する。"""
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    painter.setBrush(QColor("#0F172A"))
+    painter.setPen(QPen(QColor("#38BDF8"), 2.0))
+    painter.drawRoundedRect(2, 2, 28, 28, 6, 6)
+
+    font = QFont("Segoe UI", 12, QFont.Weight.Bold)
+    painter.setFont(font)
+    painter.setPen(QColor("#F8FAFC"))
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "K")
+    painter.end()
+    return QIcon(pixmap)
+
+
+class KeyOverlayWindow(QWidget):
+    """最前面・背景透過・クリック透過で格ゲー風キー履歴を描画するウィンドウ。"""
+
+    def __init__(
+        self,
+        config: OverlayConfig,
+        config_path: Path | None = None,
+        event_logger: JsonlInputLogger | None = None,
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.config_path = config_path
+        self.event_logger = event_logger
+        self.engine = KeyHistoryEngine(config)
+        self._event_queue: queue.Queue[InputEvent] = queue.Queue()
+
+        self._click_through = config.click_through
+        self._dragging = False
+        self._resizing = False
+        self._drag_offset = QPoint()
+        self._resize_start_pos = QPoint()
+        self._resize_start_size = (config.width, config.height)
+        self._topmost_tick = 0
+
+        self._setup_window()
+        self._setup_tray()
+        self._setup_timers()
+
+    def enqueue_event(self, event: InputEvent) -> None:
+        """バックグラウンドの InputProvider スレッドから安全にイベントを受け取る。"""
+        self._event_queue.put_nowait(event)
+
+    def _setup_window(self) -> None:
+        self.setWindowTitle("NGS Key Display Overlay")
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        if self._click_through:
+            flags |= Qt.WindowType.WindowTransparentForInput
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
+        self.setMinimumSize(200, 160)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._apply_click_through_style()
+
+    def _apply_click_through_style(self) -> None:
+        hwnd = int(self.winId())
+        applied = apply_overlay_window_style(hwnd, click_through=self._click_through)
+        if not applied:
+            # 非 Windows 環境向けフォールバック
+            self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, self._click_through)
+            self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, self._click_through)
+            self.show()
+
+    def _setup_timers(self) -> None:
+        # 60fps で入力キューを消化し、フレーム数カウントを滑らかに再描画
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setInterval(16)
+        self._frame_timer.timeout.connect(self._on_tick)
+        self._frame_timer.start()
+
+    def _setup_tray(self) -> None:
+        self._tray = QSystemTrayIcon(_create_tray_icon(), self)
+        self._tray.setToolTip("NGS Key Display Overlay (クリックで配置調整を切替)")
+
+        self._tray_menu = QMenu(self)
+        menu = self._tray_menu
+
+        self._act_edit_mode = QAction("配置調整モード（ドラッグ移動・リサイズ）", self)
+        self._act_edit_mode.setCheckable(True)
+        self._act_edit_mode.setChecked(not self._click_through)
+        self._act_edit_mode.triggered.connect(self._on_toggle_edit_mode)
+        menu.addAction(self._act_edit_mode)
+
+        menu.addSeparator()
+
+        act_wasd = QAction("WASD を 8方向矢印で表示", self)
+        act_wasd.setCheckable(True)
+        act_wasd.setChecked(self.config.wasd_as_direction)
+        act_wasd.triggered.connect(self._on_toggle_wasd_direction)
+        menu.addAction(act_wasd)
+
+        act_dir_only = QAction("移動のみの変化も履歴に記録", self)
+        act_dir_only.setCheckable(True)
+        act_dir_only.setChecked(self.config.show_direction_only_changes)
+        act_dir_only.triggered.connect(self._on_toggle_dir_only)
+        menu.addAction(act_dir_only)
+
+        act_newest_top = QAction("新しい入力を上側に表示", self)
+        act_newest_top.setCheckable(True)
+        act_newest_top.setChecked(self.config.newest_on_top)
+        act_newest_top.triggered.connect(self._on_toggle_newest_top)
+        menu.addAction(act_newest_top)
+
+        act_pressed_bar = QAction("現在押下中バーを表示", self)
+        act_pressed_bar.setCheckable(True)
+        act_pressed_bar.setChecked(self.config.show_current_pressed_bar)
+        act_pressed_bar.triggered.connect(self._on_toggle_pressed_bar)
+        menu.addAction(act_pressed_bar)
+
+        act_frames = QAction("継続フレーム数 (60fps) を表示", self)
+        act_frames.setCheckable(True)
+        act_frames.setChecked(self.config.show_frame_count)
+        act_frames.triggered.connect(self._on_toggle_frames)
+        menu.addAction(act_frames)
+
+        # 背景パネルの濃さサブメニュー
+        bg_menu = menu.addMenu("背景パネルの透過")
+        bg_group = QActionGroup(self)
+        bg_group.setExclusive(True)
+        for label, alpha in (
+            ("完全透過（文字・バッジのみ）", 0),
+            ("うっすら暗背景（視認性アップ）", 90),
+            ("濃い暗背景（録画クッキリ）", 160),
+        ):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(self.config.panel_background_alpha == alpha)
+            act.triggered.connect(lambda _checked, a=alpha: self._set_bg_alpha(a))
+            bg_group.addAction(act)
+            bg_menu.addAction(act)
+
+        menu.addSeparator()
+
+        act_clear = QAction("履歴をクリア", self)
+        act_clear.triggered.connect(self._on_clear_history)
+        menu.addAction(act_clear)
+
+        act_quit = QAction("終了", self)
+        act_quit.triggered.connect(self._on_quit)
+        menu.addAction(act_quit)
+
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(self._on_tray_activated)
+        self._tray.show()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            next_edit = self._click_through
+            self._act_edit_mode.setChecked(next_edit)
+            self._on_toggle_edit_mode(next_edit)
+
+    def _on_toggle_edit_mode(self, edit_mode: bool) -> None:
+        self._click_through = not edit_mode
+        self.config.click_through = self._click_through
+        self._apply_click_through_style()
+        if self._click_through:
+            self._save_geometry_and_config()
+        self.update()
+
+    def _on_toggle_wasd_direction(self, checked: bool) -> None:
+        self.config.wasd_as_direction = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_dir_only(self, checked: bool) -> None:
+        self.config.show_direction_only_changes = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_newest_top(self, checked: bool) -> None:
+        self.config.newest_on_top = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_pressed_bar(self, checked: bool) -> None:
+        self.config.show_current_pressed_bar = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_frames(self, checked: bool) -> None:
+        self.config.show_frame_count = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _set_bg_alpha(self, alpha: int) -> None:
+        self.config.panel_background_alpha = alpha
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_clear_history(self) -> None:
+        self.engine.clear()
+        self.update()
+
+    def _on_quit(self) -> None:
+        self._save_geometry_and_config()
+        self._tray.hide()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _save_geometry_and_config(self) -> None:
+        geo = self.geometry()
+        self.config.x = geo.x()
+        self.config.y = geo.y()
+        self.config.width = geo.width()
+        self.config.height = geo.height()
+        self.config.save(self.config_path)
+
+    def _on_tick(self) -> None:
+        changed = False
+        while True:
+            try:
+                ev = self._event_queue.get_nowait()
+            except queue.Empty:
+                break
+            if self.event_logger is not None:
+                self.event_logger.write(ev)
+            if self.engine.process_event(ev):
+                changed = True
+
+        # 現在進行中（ホールド中）の行がある場合はフレーム数カウントを毎フレーム更新
+        entries = self.engine.entries
+        has_active_hold = bool(entries and entries[0].ended_at is None)
+        if changed or has_active_hold:
+            self.update()
+
+        # 約 1 秒ごとに最前面属性を軽くリフレッシュ（仮想フルスクリーン復帰対策）
+        self._topmost_tick += 1
+        if self._topmost_tick >= 60:
+            self._topmost_tick = 0
+            if self._click_through:
+                keep_window_topmost(int(self.winId()))
+
+    # --- 配置調整モード時のドラッグ移動・リサイズ ---
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if self._click_through:
+            return
+        if event.button() == Qt.MouseButton.RightButton:
+            # 右クリックですぐロックに戻せるようにする
+            self._act_edit_mode.setChecked(False)
+            self._on_toggle_edit_mode(False)
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if (
+                pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
+                and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
+            ):
+                self._resizing = True
+                self._resize_start_pos = event.globalPosition().toPoint()
+                self._resize_start_size = (self.width(), self.height())
+            else:
+                self._dragging = True
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._click_through:
+            return
+        global_pos = event.globalPosition().toPoint()
+        if self._resizing:
+            delta = global_pos - self._resize_start_pos
+            new_w = max(200, self._resize_start_size[0] + delta.x())
+            new_h = max(160, self._resize_start_size[1] + delta.y())
+            self.resize(new_w, new_h)
+        elif self._dragging:
+            self.move(global_pos - self._drag_offset)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._dragging or self._resizing:
+            self._dragging = False
+            self._resizing = False
+            self._save_geometry_and_config()
+
+    # --- カスタム描画 (格ゲー風キーディスプレイ) ---
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        rect = self.rect()
+        now = time.monotonic()
+
+        # 背景パネル（完全透過 or 半透明暗背景）
+        bg_alpha = self.config.panel_background_alpha
+        if not self._click_through:
+            bg_alpha = max(bg_alpha, 130)
+        if bg_alpha > 0:
+            panel_path = QPainterPath()
+            panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
+            painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
+
+        # 配置調整モードの枠線とガイド表示
+        top_y = 8
+        if not self._click_through:
+            pen = QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 10, 10)
+
+            banner_rect = QRect(10, top_y, rect.width() - 20, 24)
+            painter.fillRect(banner_rect, QColor(14, 165, 233, 200))
+            banner_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
+            painter.setFont(banner_font)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(
+                banner_rect,
+                Qt.AlignmentFlag.AlignCenter,
+                "配置調整中: ドラッグ移動 / 右下リサイズ / 右クリックでロック",
+            )
+            top_y += 30
+
+            # 右下リサイズハンドル
+            painter.setPen(QPen(QColor("#38BDF8"), 2.0))
+            w, h = rect.width(), rect.height()
+            painter.drawLine(w - 14, h - 4, w - 4, h - 14)
+            painter.drawLine(w - 9, h - 4, w - 4, h - 9)
+
+        # 現在押下中バー
+        if self.config.show_current_pressed_bar:
+            top_y = self._paint_current_pressed_bar(painter, top_y, rect.width())
+
+        # 格ゲー風キー履歴リスト描画
+        entries = self.engine.entries
+        row_h = self.config.row_height
+        available_h = max(0, rect.height() - top_y - 8)
+        visible_count = min(len(entries), self.config.max_rows, max(1, available_h // row_h))
+        visible_entries = entries[:visible_count]
+
+        if not self.config.newest_on_top:
+            visible_entries = list(reversed(visible_entries))
+
+        for idx, entry in enumerate(visible_entries):
+            age_index = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
+            row_alpha = self.config.opacity
+            if self.config.fade_old_rows and visible_count > 1:
+                ratio = age_index / max(1, visible_count - 1)
+                row_alpha = max(0.35, self.config.opacity * (1.0 - 0.50 * ratio))
+
+            y = top_y + idx * row_h
+            is_newest = age_index == 0
+            self._paint_history_row(painter, entry, y, row_h, rect.width(), now, row_alpha, is_newest)
+
+        painter.end()
+
+    def _paint_current_pressed_bar(self, painter: QPainter, top_y: int, width: int) -> int:
+        bar_h = 28
+        pressed = self.engine.get_pressed_badges()
+
+        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        path = QPainterPath()
+        path.addRoundedRect(bar_rect, 6, 6)
+        painter.fillPath(path, QColor(15, 23, 42, 165))
+        painter.setPen(QPen(QColor(148, 163, 184, 90), 1.0))
+        painter.drawPath(path)
+
+        x = 14
+        label_font = QFont(self.config.font_family, max(9, self.config.font_size - 3), QFont.Weight.Bold)
+        painter.setFont(label_font)
+        painter.setPen(QColor("#94A3B8"))
+        painter.drawText(QRect(x, top_y, 38, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
+        x += 40
+
+        if not pressed:
+            painter.setPen(QColor("#64748B"))
+            painter.drawText(QRect(x, top_y, width - x - 12, bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
+        else:
+            badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 2), QFont.Weight.Bold)
+            for badge in pressed:
+                w_used = self._draw_badge(
+                    painter,
+                    badge,
+                    x,
+                    top_y + 3,
+                    bar_h - 6,
+                    badge_font,
+                    is_held=True,
+                    alpha=self.config.opacity,
+                )
+                x += w_used + 5
+                if x > width - 36:
+                    break
+
+        return top_y + bar_h + 6
+
+    def _paint_history_row(
+        self,
+        painter: QPainter,
+        entry: HistoryEntry,
+        y: int,
+        row_h: int,
+        width: int,
+        now: float,
+        alpha: float,
+        is_newest: bool,
+    ) -> None:
+        painter.save()
+        painter.setOpacity(alpha)
+
+        x = 10
+
+        # 最新行の左端にアクセントラインを表示
+        if is_newest:
+            accent_color = QColor("#38BDF8") if entry.ended_at is None else QColor("#64748B")
+            painter.fillRect(QRect(4, y + 4, 3, row_h - 8), accent_color)
+
+        # 1. フレーム数（60fps 基準）
+        if self.config.show_frame_count:
+            frames = entry.duration_frames(now, fps=self.config.fps_base)
+            frame_text = f"{frames:>3}f"
+            frame_font = QFont("Consolas", max(9, self.config.font_size - 2), QFont.Weight.Bold)
+            painter.setFont(frame_font)
+
+            frame_rect = QRect(x, y + 3, 40, row_h - 6)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(frame_rect), 4, 4)
+            painter.fillPath(path, QColor(15, 23, 42, 185))
+            painter.setPen(QColor("#38BDF8") if entry.ended_at is None else QColor("#CBD5E1"))
+            painter.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, frame_text)
+            x += 46
+
+        # 2. WASD 8方向矢印カラム
+        if self.config.wasd_as_direction:
+            dir_text = entry.direction or "・"
+            dir_rect = QRect(x, y + 3, 26, row_h - 6)
+            dir_path = QPainterPath()
+            dir_path.addRoundedRect(QRectF(dir_rect), 5, 5)
+            is_neutral = dir_text == "・"
+            if is_neutral:
+                painter.fillPath(dir_path, QColor(15, 23, 42, 110))
+                painter.setPen(QColor("#475569"))
+            else:
+                painter.fillPath(dir_path, QColor(12, 36, 56, 220))
+                painter.setPen(QPen(QColor("#38BDF8"), 1.2))
+                painter.drawPath(dir_path)
+                painter.setPen(QColor("#7DD3FC"))
+
+            dir_font = QFont(self.config.font_family, self.config.font_size, QFont.Weight.Bold)
+            painter.setFont(dir_font)
+            painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
+            x += 32
+
+        # 3. キー・マウスバッジ群
+        badge_font = QFont(self.config.font_family, max(10, self.config.font_size - 1), QFont.Weight.Bold)
+        for badge in entry.badges:
+            is_held = is_newest and entry.ended_at is None and self.engine.is_pressed(badge.code)
+            used_w = self._draw_badge(
+                painter,
+                badge,
+                x,
+                y + 3,
+                row_h - 6,
+                badge_font,
+                is_held=is_held,
+                alpha=1.0,
+            )
+            x += used_w + 5
+            if x > width - 24:
+                break
+
+        painter.restore()
+
+    def _draw_badge(
+        self,
+        painter: QPainter,
+        badge: KeyBadge,
+        x: int,
+        y: int,
+        height: int,
+        font: QFont,
+        *,
+        is_held: bool,
+        alpha: float,
+    ) -> int:
+        bg_hex, held_bg_hex, border_hex, text_hex = _CATEGORY_COLORS.get(
+            badge.category,
+            _CATEGORY_COLORS[KeyCategory.ACTION],
+        )
+        painter.setFont(font)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(badge.label)
+        badge_w = max(28, text_w + 14)
+
+        rect = QRectF(x, y, badge_w, height)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 5, 5)
+
+        bg_color = QColor(held_bg_hex if is_held else bg_hex)
+        border_color = QColor(border_hex)
+        text_color = QColor("#FFFFFF" if is_held else text_hex)
+
+        if alpha < 1.0:
+            bg_color.setAlphaF(bg_color.alphaF() * alpha)
+            border_color.setAlphaF(border_color.alphaF() * alpha)
+
+        painter.fillPath(path, bg_color)
+        painter.setPen(QPen(border_color, 1.8 if is_held else 1.1))
+        painter.drawPath(path)
+
+        painter.setPen(text_color)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, badge.label)
+        return int(badge_w)
