@@ -28,9 +28,11 @@ if errorlevel 1 (
     exit /b 1
 )
 
+for /f "delims=" %%v in ('python -c "import key_overlay; print(key_overlay.__version__)"') do set APP_VER=%%v
+
 echo.
 echo ==================================================
 echo  ビルド完了!
-echo  出力先: dist\NGSKeyDisplayOverlay.exe
+echo  出力先: dist\NGSKeyDisplayOverlay_v%APP_VER%.exe
 echo ==================================================
 pause

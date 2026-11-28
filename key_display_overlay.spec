@@ -2,8 +2,13 @@
 """PyInstaller spec file for building NGSKeyDisplayOverlay.exe (Windows 64bit)."""
 
 from pathlib import Path
+import re
 
 project_root = Path(SPECPATH)
+init_text = (project_root / "key_overlay" / "__init__.py").read_text(encoding="utf-8")
+ver_match = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+app_version = ver_match.group(1) if ver_match else "0.0.1"
+exe_name = f"NGSKeyDisplayOverlay_v{app_version}"
 
 # 不要な大型 PySide6 モジュールを除外して単体 EXE のサイズをスリム化
 excluded_modules = [
@@ -87,7 +92,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="NGSKeyDisplayOverlay",
+    name=exe_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
