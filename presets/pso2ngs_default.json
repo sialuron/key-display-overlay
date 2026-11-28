@@ -1,6 +1,10 @@
 {
   "name": "PSO2:NGS 標準（キーボード＋マウス）",
   "description": "PSO2:NGS の一般的なキーボード・マウス操作プリセット（環境に合わせて自由に編集してください）",
+  "back_palette_mode": "hold",
+  "switch_keys": [
+    "KEY_R"
+  ],
   "bindings": {
     "MOUSE_LMB": "通常攻撃",
     "MOUSE_RMB": "武器アクション",
@@ -17,7 +21,14 @@
     "KEY_R": "裏パレット切替",
     "KEY_X": "ステップ回避"
   },
+  "back_bindings": {
+    "MOUSE_LMB": "PA3（裏）",
+    "MOUSE_RMB": "PA4（裏）",
+    "MOUSE_MB4": "PA5（裏）",
+    "MOUSE_MB5": "PA6（裏）"
+  },
   "combos": {
     "KEY_LSHIFT+MOUSE_LMB": "ステップアタック"
-  }
+  },
+  "back_combos": {}
 }

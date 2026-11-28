@@ -198,6 +198,7 @@ class KeyOverlayWindow(QWidget):
         self._active_preset: ActionPreset | None = self.preset_manager.get(
             self.config.active_preset
         )
+        self._sync_preset_to_engine()
         self._event_queue: queue.Queue[InputEvent] = queue.Queue()
 
         self._click_through = config.click_through
@@ -441,9 +442,19 @@ class KeyOverlayWindow(QWidget):
         act_reload.triggered.connect(self._on_reload_presets)
         self._preset_menu.addAction(act_reload)
 
+    def _sync_preset_to_engine(self) -> None:
+        if self._active_preset is not None:
+            self.engine.set_back_palette_config(
+                self._active_preset.normalized_switch_codes,
+                self._active_preset.back_palette_mode,
+            )
+        else:
+            self.engine.set_back_palette_config(set())
+
     def _select_preset(self, preset_id: str) -> None:
         self.config.active_preset = preset_id
         self._active_preset = self.preset_manager.get(preset_id)
+        self._sync_preset_to_engine()
         self.config.save(self.config_path)
         self._rebuild_preset_menu()
         self.update()
@@ -462,6 +473,7 @@ class KeyOverlayWindow(QWidget):
             if self.config.active_preset and self._active_preset is None:
                 self.config.active_preset = ""
                 self.config.save(self.config_path)
+            self._sync_preset_to_engine()
             self._rebuild_preset_menu()
             self.update()
 
@@ -472,6 +484,7 @@ class KeyOverlayWindow(QWidget):
     def _on_reload_presets(self) -> None:
         self.preset_manager.reload()
         self._active_preset = self.preset_manager.get(self.config.active_preset)
+        self._sync_preset_to_engine()
         self._rebuild_preset_menu()
         self.update()
 
@@ -555,15 +568,19 @@ class KeyOverlayWindow(QWidget):
                 ev = self._event_queue.get_nowait()
             except queue.Empty:
                 break
+            if self.engine.process_event(ev):
+                changed = True
             if self.event_logger is not None:
                 kw = (
-                    self._active_preset.resolve_single_code(ev.code, ev.label)
+                    self._active_preset.resolve_single_code(
+                        ev.code,
+                        ev.label,
+                        is_back_palette=self.engine.is_back_palette_active(),
+                    )
                     if self._active_preset is not None
                     else ""
                 )
                 self.event_logger.write(ev, keyword=kw)
-            if self.engine.process_event(ev):
-                changed = True
 
         # 現在進行中（ホールド中）の行がある場合はフレーム数カウントを毎フレーム更新
         entries = self.engine.entries
@@ -991,10 +1008,25 @@ class KeyOverlayWindow(QWidget):
         label_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
         painter.setFont(label_font)
         painter.setPen(QColor("#94A3B8"))
-        painter.drawText(QRect(x, top_y, 38, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
-        x += 40
+        painter.drawText(QRect(x, top_y, 34, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
+        x += 36
+
+        # 裏パレット有効中は紫色の「裏」インジケーターを表示
+        if self.engine.is_back_palette_active():
+            back_rect = QRectF(x, top_y + 4, 24, bar_h - 8)
+            back_path = QPainterPath()
+            back_path.addRoundedRect(back_rect, 4, 4)
+            painter.fillPath(back_path, QColor(126, 34, 206, 235))
+            painter.setPen(QPen(QColor("#D8B4FE"), 1.0))
+            painter.drawPath(back_path)
+            back_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+            painter.setFont(back_font)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(back_rect, Qt.AlignmentFlag.AlignCenter, "裏")
+            x += 29
 
         if not pressed:
+            painter.setFont(label_font)
             painter.setPen(QColor("#64748B"))
             painter.drawText(QRect(x, top_y, max(10, max_x - x), bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
         else:
@@ -1079,11 +1111,14 @@ class KeyOverlayWindow(QWidget):
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
             x += dir_w + 6
 
-        # 3. プリセットのアクションキーワード（ログの一番右側に表示）を先に幅計算
-        keyword_text = (
-            self._active_preset.resolve_for_badges(entry.badges)
+        # 3. プリセットのアクションキーワード（ログの一番右側に表示・表/裏対応）を先に幅計算
+        keyword_text, used_back_kw = (
+            self._active_preset.resolve_for_badges_detail(
+                entry.badges,
+                is_back_palette=entry.is_back_palette,
+            )
             if self._active_preset is not None
-            else ""
+            else ("", False)
         )
         badges_right_limit = width - 10
         kw_rect: QRectF | None = None
@@ -1124,14 +1159,19 @@ class KeyOverlayWindow(QWidget):
             )
             x += used_w + 5
 
-        # 5. 右端アクションキーワードの描画
+        # 5. 右端アクションキーワードの描画（裏パレット専用アクションは紫系で区別）
         if kw_rect is not None and kw_elided:
             is_active_row = is_newest and entry.ended_at is None
             kw_path = QPainterPath()
             kw_path.addRoundedRect(kw_rect, 5, 5)
-            bg_color = QColor(42, 28, 6, 225) if is_active_row else QColor(15, 23, 42, 200)
-            border_color = QColor("#FBBF24") if is_active_row else QColor(251, 191, 36, 130)
-            text_color = QColor("#FFFFFF") if is_active_row else QColor("#FEF3C7")
+            if used_back_kw:
+                bg_color = QColor(88, 28, 135, 230) if is_active_row else QColor(46, 16, 75, 210)
+                border_color = QColor("#E879F9") if is_active_row else QColor(192, 132, 252, 175)
+                text_color = QColor("#FFFFFF") if is_active_row else QColor("#F3E8FF")
+            else:
+                bg_color = QColor(42, 28, 6, 225) if is_active_row else QColor(15, 23, 42, 200)
+                border_color = QColor("#FBBF24") if is_active_row else QColor(251, 191, 36, 130)
+                text_color = QColor("#FFFFFF") if is_active_row else QColor("#FEF3C7")
 
             painter.fillPath(kw_path, bg_color)
             painter.setPen(QPen(border_color, 1.3 if is_active_row else 1.0))

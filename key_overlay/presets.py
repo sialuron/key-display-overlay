@@ -2,6 +2,7 @@
 
 JSON ファイル（`presets/*.json`）で複数プリセットを管理し、
 単体キー（bindings）および同時押しコンボ（combos）から表示キーワードを解決する。
+PSO2:NGS の裏パレット切替ボタン（switch_keys + back_bindings / back_combos）にも対応する。
 """
 
 from __future__ import annotations
@@ -15,6 +16,10 @@ from typing import Iterable
 from .models import KeyBadge
 
 DEFAULT_PRESETS_DIR = Path(__file__).resolve().parent.parent / "presets"
+
+BACK_PALETTE_MODE_HOLD = "hold"
+BACK_PALETTE_MODE_TOGGLE = "toggle"
+VALID_BACK_PALETTE_MODES = (BACK_PALETTE_MODE_HOLD, BACK_PALETTE_MODE_TOGGLE)
 
 # ユーザーが JSON や GUI に人間向けの短縮名（"LMB", "Shift" 等）を書いても
 # 内部コード（"MOUSE_LMB", "KEY_LSHIFT" 等）へ正規化するための別名テーブル
@@ -106,131 +111,242 @@ def sanitize_preset_id(name: str) -> str:
 
 @dataclass
 class ActionPreset:
-    """キー・同時押しとアクションキーワードの対応プリセット。"""
+    """キー・同時押しとアクションキーワードの対応プリセット（表／裏パレット対応）。"""
 
     preset_id: str
     name: str
     description: str = ""
     bindings: dict[str, str] = field(default_factory=dict)
+    back_bindings: dict[str, str] = field(default_factory=dict)
     combos: dict[str, str] = field(default_factory=dict)
+    back_combos: dict[str, str] = field(default_factory=dict)
+    switch_keys: list[str] = field(default_factory=list)
+    back_palette_mode: str = BACK_PALETTE_MODE_HOLD
 
     # 検索高速化用の正規化インデックス（保存時は出力しない）
     _norm_bindings: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _norm_back_bindings: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _norm_combos: list[tuple[frozenset[str], str]] = field(
         default_factory=list, init=False, repr=False
     )
+    _norm_back_combos: list[tuple[frozenset[str], str]] = field(
+        default_factory=list, init=False, repr=False
+    )
+    _norm_switch_keys: set[str] = field(default_factory=set, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.back_palette_mode not in VALID_BACK_PALETTE_MODES:
+            self.back_palette_mode = BACK_PALETTE_MODE_HOLD
         self.rebuild_index()
+
+    @property
+    def normalized_switch_codes(self) -> set[str]:
+        """裏パレット切替ボタンとして登録されている正規化コード集合を返す。"""
+        return set(self._norm_switch_keys)
+
+    def is_switch_key(self, code: str, label: str = "") -> bool:
+        """指定キーが裏パレット切替ボタンかどうかを返す。"""
+        if normalize_key_token(code) in self._norm_switch_keys:
+            return True
+        if label and normalize_key_token(label) in self._norm_switch_keys:
+            return True
+        return False
 
     def rebuild_index(self) -> None:
         """検索用の正規化テーブルを再構築する。"""
-        self._norm_bindings = {}
-        for raw_key, kw in self.bindings.items():
+        if self.back_palette_mode not in VALID_BACK_PALETTE_MODES:
+            self.back_palette_mode = BACK_PALETTE_MODE_HOLD
+
+        self._norm_bindings = self._build_binding_index(self.bindings)
+        self._norm_back_bindings = self._build_binding_index(self.back_bindings)
+        self._norm_combos = self._build_combo_index(self.combos)
+        self._norm_back_combos = self._build_combo_index(self.back_combos)
+
+        self._norm_switch_keys = {
+            normalize_key_token(k) for k in self.switch_keys if normalize_key_token(k)
+        }
+
+    @staticmethod
+    def _build_binding_index(source: dict[str, str]) -> dict[str, str]:
+        index: dict[str, str] = {}
+        for raw_key, kw in source.items():
             keyword = kw.strip()
             if not keyword:
                 continue
             norm = normalize_key_token(raw_key)
             if norm:
-                self._norm_bindings[norm] = keyword
-            # ラベル直接一致（記号キー等）もフォールバック登録
+                index[norm] = keyword
             raw_upper = raw_key.strip().upper()
-            if raw_upper and raw_upper not in self._norm_bindings:
-                self._norm_bindings[raw_upper] = keyword
+            if raw_upper and raw_upper not in index:
+                index[raw_upper] = keyword
+        return index
 
+    @staticmethod
+    def _build_combo_index(source: dict[str, str]) -> list[tuple[frozenset[str], str]]:
         combos_list: list[tuple[frozenset[str], str]] = []
-        for raw_combo, kw in self.combos.items():
+        for raw_combo, kw in source.items():
             keyword = kw.strip()
             if not keyword:
                 continue
             token_set = normalize_combo_key(raw_combo)
             if len(token_set) >= 2:
                 combos_list.append((token_set, keyword))
-        # キー数が多い（より具体的な）コンボを優先マッチさせる
         combos_list.sort(key=lambda item: len(item[0]), reverse=True)
-        self._norm_combos = combos_list
+        return combos_list
 
-    def resolve_for_badges(self, badges: Iterable[KeyBadge]) -> str:
+    def resolve_for_badges(
+        self,
+        badges: Iterable[KeyBadge],
+        *,
+        is_back_palette: bool = False,
+    ) -> str:
         """履歴行のバッジ列から右端に表示するアクションキーワード文字列を解決する。"""
+        text, _used_back = self.resolve_for_badges_detail(
+            badges,
+            is_back_palette=is_back_palette,
+        )
+        return text
+
+    def resolve_for_badges_detail(
+        self,
+        badges: Iterable[KeyBadge],
+        *,
+        is_back_palette: bool = False,
+    ) -> tuple[str, bool]:
+        """キーワード文字列と、裏パレット専用定義が使われたかのフラグを返す。"""
         badge_list = list(badges)
         if not badge_list:
-            return ""
+            return ("", False)
+
+        # 裏パレット有効時に切替ボタンと他アクションが同一行にある場合は、
+        # 切替ボタン自身のラベルではなく裏アクション名をすっきり表示する
+        effective_badges = badge_list
+        if is_back_palette and self._norm_switch_keys:
+            non_switch = [
+                b for b in badge_list if not self.is_switch_key(b.code, b.label)
+            ]
+            if non_switch:
+                effective_badges = non_switch
 
         tokens: list[str] = []
         token_set: set[str] = set()
-        for badge in badge_list:
+        for badge in effective_badges:
             norm_code = normalize_key_token(badge.code)
             tokens.append(norm_code)
             token_set.add(norm_code)
-            # カスタム別名・デフォルトラベルもコンボ補助候補に含める
             norm_label = normalize_key_token(badge.label)
             if norm_label:
                 token_set.add(norm_label)
 
         matched_keywords: list[str] = []
         consumed_tokens: set[str] = set()
+        used_back_definition = False
 
-        # 1. 同時押しコンボ（例: Shift + LMB -> ステップアタック）を優先解決
-        for combo_tokens, keyword in self._norm_combos:
-            if combo_tokens.issubset(token_set) and not (combo_tokens & consumed_tokens):
-                if keyword not in matched_keywords:
-                    matched_keywords.append(keyword)
-                consumed_tokens.update(combo_tokens)
+        # 1. 同時押しコンボを優先解決（裏パレット時は back_combos -> combos の順）
+        combo_sources: list[tuple[list[tuple[frozenset[str], str]], bool]] = []
+        if is_back_palette:
+            combo_sources.append((self._norm_back_combos, True))
+        combo_sources.append((self._norm_combos, False))
 
-        # 2. 残りの単体キーを順番に解決
-        for badge, norm_code in zip(badge_list, tokens):
+        for combo_table, is_back_table in combo_sources:
+            for combo_tokens, keyword in combo_table:
+                if combo_tokens.issubset(token_set) and not (combo_tokens & consumed_tokens):
+                    if keyword not in matched_keywords:
+                        matched_keywords.append(keyword)
+                    if is_back_table:
+                        used_back_definition = True
+                    consumed_tokens.update(combo_tokens)
+
+        # 2. 残りの単体キーを解決（裏パレット時は back_bindings -> bindings にフォールバック）
+        for badge, norm_code in zip(effective_badges, tokens):
             if norm_code in consumed_tokens:
                 continue
-            kw = self._norm_bindings.get(norm_code)
+            kw: str | None = None
+            from_back = False
+            if is_back_palette:
+                kw = self._lookup_binding(self._norm_back_bindings, norm_code, badge.label)
+                if kw is not None:
+                    from_back = True
             if kw is None:
-                kw = self._norm_bindings.get(normalize_key_token(badge.label))
-            if kw is None:
-                kw = self._norm_bindings.get(badge.label.strip().upper())
+                kw = self._lookup_binding(self._norm_bindings, norm_code, badge.label)
             if kw and kw not in matched_keywords:
                 matched_keywords.append(kw)
+                if from_back:
+                    used_back_definition = True
 
-        return " / ".join(matched_keywords)
+        return (" / ".join(matched_keywords), used_back_definition)
 
-    def resolve_single_code(self, code: str, label: str = "") -> str:
+    @staticmethod
+    def _lookup_binding(
+        table: dict[str, str],
+        norm_code: str,
+        label: str,
+    ) -> str | None:
+        kw = table.get(norm_code)
+        if kw is None and label:
+            kw = table.get(normalize_key_token(label))
+        if kw is None and label:
+            kw = table.get(label.strip().upper())
+        return kw
+
+    def resolve_single_code(
+        self,
+        code: str,
+        label: str = "",
+        *,
+        is_back_palette: bool = False,
+    ) -> str:
         """単一の入力コード（ログ出力用など）からキーワードを解決する。"""
         norm_code = normalize_key_token(code)
-        kw = self._norm_bindings.get(norm_code)
-        if kw is None and label:
-            kw = self._norm_bindings.get(normalize_key_token(label))
-        if kw is None and label:
-            kw = self._norm_bindings.get(label.strip().upper())
-        return kw or ""
+        if is_back_palette and not self.is_switch_key(code, label):
+            back_kw = self._lookup_binding(self._norm_back_bindings, norm_code, label)
+            if back_kw:
+                return back_kw
+        return self._lookup_binding(self._norm_bindings, norm_code, label) or ""
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        data: dict[str, object] = {
             "name": self.name,
             "description": self.description,
+            "back_palette_mode": self.back_palette_mode,
+            "switch_keys": list(self.switch_keys),
             "bindings": dict(self.bindings),
+            "back_bindings": dict(self.back_bindings),
             "combos": dict(self.combos),
+            "back_combos": dict(self.back_combos),
         }
+        return data
 
     @classmethod
     def from_dict(cls, preset_id: str, data: dict[str, object]) -> "ActionPreset":
         name = str(data.get("name") or preset_id)
         description = str(data.get("description") or "")
-        raw_bindings = data.get("bindings")
-        raw_combos = data.get("combos")
-        bindings = (
-            {str(k): str(v) for k, v in raw_bindings.items()}
-            if isinstance(raw_bindings, dict)
-            else {}
+        mode = str(data.get("back_palette_mode") or BACK_PALETTE_MODE_HOLD)
+        if mode not in VALID_BACK_PALETTE_MODES:
+            mode = BACK_PALETTE_MODE_HOLD
+
+        def _parse_str_dict(val: object) -> dict[str, str]:
+            if not isinstance(val, dict):
+                return {}
+            return {str(k): str(v) for k, v in val.items()}
+
+        raw_switches = data.get("switch_keys")
+        switch_keys = (
+            [str(k) for k in raw_switches if str(k).strip()]
+            if isinstance(raw_switches, list)
+            else []
         )
-        combos = (
-            {str(k): str(v) for k, v in raw_combos.items()}
-            if isinstance(raw_combos, dict)
-            else {}
-        )
+
         return cls(
             preset_id=preset_id,
             name=name,
             description=description,
-            bindings=bindings,
-            combos=combos,
+            bindings=_parse_str_dict(data.get("bindings")),
+            back_bindings=_parse_str_dict(data.get("back_bindings")),
+            combos=_parse_str_dict(data.get("combos")),
+            back_combos=_parse_str_dict(data.get("back_combos")),
+            switch_keys=switch_keys,
+            back_palette_mode=mode,
         )
 
 

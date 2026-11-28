@@ -94,6 +94,120 @@ class TestPresets(unittest.TestCase):
         assert default is not None
         self.assertEqual(default.resolve_single_code("MOUSE_LMB"), "通常攻撃")
         self.assertEqual(default.resolve_single_code("MOUSE_RMB"), "武器アクション")
+        self.assertEqual(
+            default.resolve_single_code("MOUSE_LMB", is_back_palette=True),
+            "PA3（裏）",
+        )
+        self.assertTrue(default.is_switch_key("KEY_R"))
+
+    def test_back_palette_hold_mode_and_history_snapshots(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+        from key_overlay.models import DeviceType, InputAction, InputEvent
+        from key_overlay.presets import BACK_PALETTE_MODE_HOLD
+
+        preset = ActionPreset(
+            preset_id="ngs_hold",
+            name="NGS Hold",
+            bindings={"LMB": "通常攻撃", "Space": "ジャンプ", "R": "裏切替"},
+            back_bindings={"LMB": "PA3（裏）"},
+            switch_keys=["R"],
+            back_palette_mode=BACK_PALETTE_MODE_HOLD,
+        )
+        engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=40))
+        engine.set_back_palette_config(preset.normalized_switch_codes, preset.back_palette_mode)
+
+        # 1. 表パレットで LMB -> 通常攻撃
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.000)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.RELEASE, KeyCategory.MOUSE, 1.010)
+        )
+
+        # 2. 直後 (20ms 後) に R を押しても、直前の表 LMB 行にはマージされず独立する
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 1.020)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+        self.assertEqual(len(engine.entries), 2)
+        self.assertFalse(engine.entries[1].is_back_palette)  # 過去の表 LMB 行は表のまま！
+
+        # 3. R を押した 15ms 後に LMB -> R 行にマージされて裏パレット行になる
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.035)
+        )
+        self.assertEqual(len(engine.entries), 2)
+        self.assertTrue(engine.entries[0].is_back_palette)
+        kw_back, used_back = preset.resolve_for_badges_detail(
+            engine.entries[0].badges, is_back_palette=engine.entries[0].is_back_palette
+        )
+        self.assertEqual(kw_back, "PA3（裏）")
+        self.assertTrue(used_back)
+
+        # 4. R 押しっぱなしで裏未定義の Space -> 表の「ジャンプ」にフォールバック (used_back=False)
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_SPACE", "Space", InputAction.PRESS, KeyCategory.ACTION, 1.200)
+        )
+        kw_space, used_back_space = preset.resolve_for_badges_detail(
+            engine.entries[0].badges, is_back_palette=engine.entries[0].is_back_palette
+        )
+        self.assertEqual(kw_space, "ジャンプ")
+        self.assertFalse(used_back_space)
+
+        # 5. R を離すと表パレットに戻るが、過去履歴の裏 LMB 行は裏のまま保持される
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.RELEASE, KeyCategory.ACTION, 1.300)
+        )
+        self.assertFalse(engine.is_back_palette_active())
+        # 最古の表 LMB 行は表のまま
+        kw_front, used_front = preset.resolve_for_badges_detail(
+            engine.entries[-1].badges, is_back_palette=engine.entries[-1].is_back_palette
+        )
+        self.assertEqual(kw_front, "通常攻撃")
+        self.assertFalse(used_front)
+
+    def test_back_palette_toggle_mode(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+        from key_overlay.models import DeviceType, InputAction, InputEvent
+        from key_overlay.presets import BACK_PALETTE_MODE_TOGGLE
+
+        preset = ActionPreset(
+            preset_id="ngs_toggle",
+            name="NGS Toggle",
+            bindings={"LMB": "通常攻撃", "R": "裏切替"},
+            back_bindings={"LMB": "PA3（裏）"},
+            switch_keys=["R"],
+            back_palette_mode=BACK_PALETTE_MODE_TOGGLE,
+        )
+        engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=0))
+        engine.set_back_palette_config(preset.normalized_switch_codes, preset.back_palette_mode)
+
+        # R を押して離す -> 裏パレット ON が維持される
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 1.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.RELEASE, KeyCategory.ACTION, 1.05)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+
+        # 裏状態で LMB -> PA3（裏）
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.2)
+        )
+        self.assertTrue(engine.entries[0].is_back_palette)
+        self.assertEqual(
+            preset.resolve_for_badges(engine.entries[0].badges, is_back_palette=engine.entries[0].is_back_palette),
+            "PA3（裏）",
+        )
+
+        # 再度 R を押すと表へ戻る
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 1.5)
+        )
+        self.assertFalse(engine.is_back_palette_active())
 
 
 if __name__ == "__main__":

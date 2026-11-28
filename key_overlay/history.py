@@ -11,6 +11,7 @@ import time
 
 from .config import OverlayConfig
 from .models import HistoryEntry, InputAction, InputEvent, KeyBadge, KeyCategory
+from .presets import BACK_PALETTE_MODE_HOLD, BACK_PALETTE_MODE_TOGGLE, normalize_key_token
 
 WASD_CODES = frozenset({"KEY_W", "KEY_A", "KEY_S", "KEY_D"})
 
@@ -37,11 +38,35 @@ class KeyHistoryEngine:
         self._entries: deque[HistoryEntry] = deque(maxlen=config.max_rows)
         self._next_entry_id: int = 1
         self._last_direction: str = "・"
+        self._switch_codes: set[str] = set()
+        self._back_palette_mode: str = BACK_PALETTE_MODE_HOLD
+        self._back_palette_toggled: bool = False
 
     @property
     def entries(self) -> list[HistoryEntry]:
         """最新を先頭 (index 0) とした履歴エントリのリストを返す。"""
         return list(self._entries)
+
+    def set_back_palette_config(self, switch_codes: set[str], mode: str = BACK_PALETTE_MODE_HOLD) -> None:
+        """裏パレット切替ボタン集合と切替方式（hold / toggle）を設定する。"""
+        self._switch_codes = {normalize_key_token(c) for c in switch_codes if normalize_key_token(c)}
+        self._back_palette_mode = (
+            mode if mode in (BACK_PALETTE_MODE_HOLD, BACK_PALETTE_MODE_TOGGLE) else BACK_PALETTE_MODE_HOLD
+        )
+        if not self._switch_codes or self._back_palette_mode == BACK_PALETTE_MODE_HOLD:
+            self._back_palette_toggled = False
+
+    def is_back_palette_active(self) -> bool:
+        """現在裏パレットが有効かどうかを返す。"""
+        if not self._switch_codes:
+            return False
+        if self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
+            return self._back_palette_toggled
+        return any(normalize_key_token(code) in self._switch_codes for code in self._pressed)
+
+    def reset_back_palette(self) -> None:
+        """トグル方式の裏パレット状態を表パレットへ戻す。"""
+        self._back_palette_toggled = False
 
     def sync_max_rows(self) -> None:
         """設定変更後に最大保持行数を同期する。"""
@@ -89,14 +114,16 @@ class KeyHistoryEngine:
         return badges
 
     def clear(self) -> None:
-        """履歴をすべて消去する（現在押下中の物理状態は維持）。"""
+        """履歴をすべて消去する（現在押下中の物理状態は維持、トグル裏パレットは表へリセット）。"""
         self._entries.clear()
+        self._back_palette_toggled = False
 
     def release_all(self, timestamp: float | None = None) -> None:
         """すべての押下状態を強制解放する。"""
         ts = timestamp if timestamp is not None else time.monotonic()
         self._pressed.clear()
         self._last_direction = "・"
+        self._back_palette_toggled = False
         if self._entries and self._entries[0].ended_at is None:
             self._entries[0].ended_at = ts
 
@@ -122,6 +149,10 @@ class KeyHistoryEngine:
 
         self._pressed[event.code] = event
 
+        is_switch_key = normalize_key_token(event.code) in self._switch_codes
+        if is_switch_key and self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
+            self._back_palette_toggled = not self._back_palette_toggled
+
         if self.config.wasd_as_direction and event.code in WASD_CODES:
             return self._handle_wasd_change(event.timestamp, is_press=True)
 
@@ -132,9 +163,12 @@ class KeyHistoryEngine:
             is_held=True,
         )
         current_dir = self.current_direction() if self.config.wasd_as_direction else None
+        active_back = self.is_back_palette_active()
 
-        # 同時押しマージ判定：直近行が許容時間窓内に作られており、同じキーが未登録なら同一行へ統合
-        if self._entries:
+        # 同時押しマージ判定：
+        # 切替ボタン自身の押下は直前の表アクション行と混ぜない（誤って裏扱いになるのを防止）。
+        # 逆に切替ボタンの直後にアクションキーを押した場合はマージして裏パレット行へ昇格する。
+        if self._entries and not is_switch_key:
             latest = self._entries[0]
             elapsed_ms = (event.timestamp - latest.started_at) * 1000.0
             already_in_row = any(b.code == event.code for b in latest.badges)
@@ -145,6 +179,8 @@ class KeyHistoryEngine:
             ):
                 latest.badges.append(badge)
                 latest.active_codes.add(event.code)
+                if active_back:
+                    latest.is_back_palette = True
                 if current_dir is not None and current_dir != "・":
                     latest.direction = current_dir
                 latest.ended_at = None
@@ -158,6 +194,7 @@ class KeyHistoryEngine:
             direction=current_dir,
             badges=[badge],
             active_codes={event.code},
+            is_back_palette=(False if is_switch_key else active_back),
         )
         self._entries.appendleft(entry)
         return True
@@ -197,6 +234,7 @@ class KeyHistoryEngine:
             badges=[badge],
             active_codes=set(),
             is_instant_only=True,
+            is_back_palette=self.is_back_palette_active(),
         )
         self._entries.appendleft(entry)
         return True
