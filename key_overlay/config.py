@@ -10,6 +10,30 @@ from pathlib import Path
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "overlay_config.json"
 
 
+FONT_SIZE_MIN = 9
+FONT_SIZE_MAX = 28
+
+
+def compute_row_height_for_font(font_size: int) -> int:
+    """フォントサイズに見合った 1 行の高さ (px) を計算する。"""
+    clamped_font = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, int(font_size)))
+    return max(22, min(60, int(round(clamped_font * 1.65 + 9))))
+
+
+def compute_max_rows_for_height(
+    window_height: int,
+    row_height: int,
+    *,
+    header_height: int = 28,
+) -> int:
+    """ウィンドウの縦幅と行の高さから表示・保持すべき最大ログ行数を計算する。"""
+    # ロック時の上余白 (8) + ヘッダー/NOW バー (28) + 隙間 (6) + 下余白 (8)
+    reserved_h = 8 + header_height + 6 + 8
+    available_h = max(0, int(window_height) - reserved_h)
+    safe_row_h = max(18, int(row_height))
+    return max(4, min(120, available_h // safe_row_h))
+
+
 @dataclass
 class OverlayConfig:
     """格ゲー風キーディスプレイの設定。"""
@@ -75,15 +99,21 @@ class OverlayConfig:
 
     def clamp(self) -> None:
         """設定値が異常範囲にならないよう丸める。"""
-        self.width = max(200, min(1200, int(self.width)))
-        self.height = max(160, min(1400, int(self.height)))
-        self.max_rows = max(4, min(40, int(self.max_rows)))
+        self.width = max(220, min(1600, int(self.width)))
+        self.height = max(160, min(2160, int(self.height)))
+        self.font_size = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, int(self.font_size)))
+        self.row_height = max(22, min(60, int(self.row_height)))
+        self.max_rows = max(4, min(120, int(self.max_rows)))
         self.fps_base = max(30, min(240, int(self.fps_base)))
         self.merge_window_ms = max(0, min(200, int(self.merge_window_ms)))
-        self.font_size = max(9, min(28, int(self.font_size)))
-        self.row_height = max(22, min(56, int(self.row_height)))
         self.opacity = max(0.2, min(1.0, float(self.opacity)))
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))
+
+    def sync_metrics_to_layout(self) -> None:
+        """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""
+        self.clamp()
+        self.row_height = compute_row_height_for_font(self.font_size)
+        self.max_rows = compute_max_rows_for_height(self.height, self.row_height)
 
     def resolve_label(self, code: str, default_label: str) -> str:
         """カスタム別名が設定されていればそれを返す。"""

@@ -29,7 +29,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from ..config import OverlayConfig
+from ..config import (
+    FONT_SIZE_MAX,
+    FONT_SIZE_MIN,
+    OverlayConfig,
+    compute_max_rows_for_height,
+    compute_row_height_for_font,
+)
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
 from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory
@@ -182,6 +188,7 @@ class KeyOverlayWindow(QWidget):
         self.config = config
         self.config_path = config_path
         self.event_logger = event_logger
+        self.config.sync_metrics_to_layout()
         self.engine = KeyHistoryEngine(config)
         self._event_queue: queue.Queue[InputEvent] = queue.Queue()
 
@@ -192,6 +199,9 @@ class KeyOverlayWindow(QWidget):
         self._resize_start_pos = QPoint()
         self._resize_start_size = (config.width, config.height)
         self._topmost_tick = 0
+        self._font_minus_rect = QRect()
+        self._font_plus_rect = QRect()
+        self._hovered_btn: str | None = None
 
         self._setup_window()
         self._setup_tray()
@@ -220,12 +230,14 @@ class KeyOverlayWindow(QWidget):
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setMouseTracking(True)
         self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
         self.setMinimumSize(220, 160)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._apply_click_through_style()
+        self._sync_layout_metrics()
         self._sync_lock_button(show=True)
 
     def moveEvent(self, event) -> None:  # noqa: N802
@@ -234,6 +246,9 @@ class KeyOverlayWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self.config.width = self.width()
+        self.config.height = self.height()
+        self._sync_layout_metrics()
         self._sync_lock_button()
 
     def hideEvent(self, event) -> None:  # noqa: N802
@@ -243,6 +258,21 @@ class KeyOverlayWindow(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._lock_button.close()
         super().closeEvent(event)
+
+    def _sync_layout_metrics(self) -> None:
+        """現在のフォントサイズとウィンドウ縦幅に合わせて行高と最大ログ行数を自動調整する。"""
+        self.config.row_height = compute_row_height_for_font(self.config.font_size)
+        self.config.max_rows = compute_max_rows_for_height(self.height(), self.config.row_height)
+        self.engine.sync_max_rows()
+
+    def _change_font_size(self, delta: int) -> None:
+        new_size = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, self.config.font_size + delta))
+        if new_size == self.config.font_size:
+            return
+        self.config.font_size = new_size
+        self._sync_layout_metrics()
+        self.config.save(self.config_path)
+        self.update()
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
         btn_x = self.x() + self.width() - _LOCK_BTN_WIDTH - 8
@@ -367,6 +397,8 @@ class KeyOverlayWindow(QWidget):
         self.config.click_through = self._click_through
         self._apply_click_through_style()
         if self._click_through:
+            self._hovered_btn = None
+            self.unsetCursor()
             self._save_geometry_and_config()
         self._sync_lock_button()
         self.update()
@@ -419,6 +451,7 @@ class KeyOverlayWindow(QWidget):
         self.config.y = geo.y()
         self.config.width = geo.width()
         self.config.height = geo.height()
+        self._sync_layout_metrics()
         self.config.save(self.config_path)
 
     def _on_tick(self) -> None:
@@ -448,7 +481,7 @@ class KeyOverlayWindow(QWidget):
             if self._lock_button.isVisible():
                 keep_window_topmost(int(self._lock_button.winId()))
 
-    # --- 配置調整モード時のドラッグ移動・リサイズ ---
+    # --- 配置調整モード時のドラッグ移動・リサイズ・フォントサイズ変更 ---
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if self._click_through:
             return
@@ -459,6 +492,12 @@ class KeyOverlayWindow(QWidget):
             return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
+            if self._font_minus_rect.contains(pos):
+                self._change_font_size(-1)
+                return
+            if self._font_plus_rect.contains(pos):
+                self._change_font_size(1)
+                return
             if (
                 pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
                 and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
@@ -479,8 +518,38 @@ class KeyOverlayWindow(QWidget):
             new_w = max(220, self._resize_start_size[0] + delta.x())
             new_h = max(160, self._resize_start_size[1] + delta.y())
             self.resize(new_w, new_h)
-        elif self._dragging:
+            return
+        if self._dragging:
             self.move(global_pos - self._drag_offset)
+            return
+
+        pos = event.position().toPoint()
+        hovered: str | None = None
+        if self._font_minus_rect.contains(pos):
+            hovered = "minus"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._font_plus_rect.contains(pos):
+            hovered = "plus"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif (
+            pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
+            and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
+        ):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+        if hovered != self._hovered_btn:
+            self._hovered_btn = hovered
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        if self._hovered_btn is not None:
+            self._hovered_btn = None
+            self.update()
+        if not self._dragging and not self._resizing:
+            self.unsetCursor()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if self._dragging or self._resizing:
@@ -506,7 +575,7 @@ class KeyOverlayWindow(QWidget):
             panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
             painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
 
-        # 配置調整モードの枠線とガイド表示（右上にフローティング切替ボタン領域を確保）
+        # 配置調整モードの枠線・ガイド・フォントサイズボタン（ロック時はすべて非表示）
         top_y = 8
         btn_reserve = _LOCK_BTN_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
@@ -525,15 +594,22 @@ class KeyOverlayWindow(QWidget):
             painter.drawText(
                 banner_rect,
                 Qt.AlignmentFlag.AlignCenter,
-                "調整中: ドラッグ移動 / 右下リサイズ",
+                "調整中: ドラッグ / 右下リサイズ",
             )
             top_y += _LOCK_BTN_HEIGHT + 6
+
+            # フォントサイズ変更ツールバー（配置調整中のみ表示）
+            top_y = self._paint_edit_toolbar(painter, top_y, rect.width())
 
             # 右下リサイズハンドル
             painter.setPen(QPen(QColor("#38BDF8"), 2.0))
             w, h = rect.width(), rect.height()
             painter.drawLine(w - 14, h - 4, w - 4, h - 14)
             painter.drawLine(w - 9, h - 4, w - 4, h - 9)
+        else:
+            self._font_minus_rect = QRect()
+            self._font_plus_rect = QRect()
+            self._hovered_btn = None
 
         # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
         if self.config.show_current_pressed_bar:
@@ -571,6 +647,109 @@ class KeyOverlayWindow(QWidget):
 
         painter.end()
 
+    def _paint_edit_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
+        """配置調整モード専用のフォントサイズ調整＆最大行数表示バーを描画する。"""
+        bar_h = 28
+        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        bar_path = QPainterPath()
+        bar_path.addRoundedRect(bar_rect, 6, 6)
+        painter.fillPath(bar_path, QColor(15, 23, 42, 215))
+        painter.setPen(QPen(QColor(56, 189, 248, 150), 1.0))
+        painter.drawPath(bar_path)
+
+        label_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
+        painter.setFont(label_font)
+        painter.setPen(QColor("#CBD5E1"))
+        x = 14
+        painter.drawText(QRect(x, top_y, 32, bar_h), Qt.AlignmentFlag.AlignVCenter, "文字")
+        x += 34
+
+        btn_w = 32
+        btn_h = 22
+        btn_y = top_y + (bar_h - btn_h) // 2
+
+        # A- ボタン
+        self._font_minus_rect = QRect(x, btn_y, btn_w, btn_h)
+        can_shrink = self.config.font_size > FONT_SIZE_MIN
+        self._draw_toolbar_button(
+            painter,
+            self._font_minus_rect,
+            "A-",
+            enabled=can_shrink,
+            hovered=self._hovered_btn == "minus",
+        )
+        x += btn_w + 4
+
+        # 現在のフォントサイズ表示
+        size_w = 34
+        painter.setFont(label_font)
+        painter.setPen(QColor("#F8FAFC"))
+        painter.drawText(
+            QRect(x, top_y, size_w, bar_h),
+            Qt.AlignmentFlag.AlignCenter,
+            f"{self.config.font_size}pt",
+        )
+        x += size_w + 4
+
+        # A+ ボタン
+        self._font_plus_rect = QRect(x, btn_y, btn_w, btn_h)
+        can_grow = self.config.font_size < FONT_SIZE_MAX
+        self._draw_toolbar_button(
+            painter,
+            self._font_plus_rect,
+            "A+",
+            enabled=can_grow,
+            hovered=self._hovered_btn == "plus",
+        )
+        x += btn_w + 8
+
+        # 右端にリサイズ連動の最大行数を表示
+        remain_w = int(bar_rect.right()) - x - 6
+        if remain_w >= 46:
+            info_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+            painter.setFont(info_font)
+            painter.setPen(QColor("#7DD3FC"))
+            painter.drawText(
+                QRect(x, top_y, remain_w, bar_h),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                f"最大{self.config.max_rows}行",
+            )
+
+        return top_y + bar_h + 6
+
+    def _draw_toolbar_button(
+        self,
+        painter: QPainter,
+        rect: QRect,
+        text: str,
+        *,
+        enabled: bool,
+        hovered: bool,
+    ) -> None:
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), 4, 4)
+        if not enabled:
+            bg = QColor(30, 41, 59, 120)
+            border = QColor(71, 85, 105, 120)
+            fg = QColor("#475569")
+        elif hovered:
+            bg = QColor(14, 165, 233, 230)
+            border = QColor("#7DD3FC")
+            fg = QColor("#FFFFFF")
+        else:
+            bg = QColor(30, 41, 59, 230)
+            border = QColor("#38BDF8")
+            fg = QColor("#E0F2FE")
+
+        painter.fillPath(path, bg)
+        painter.setPen(QPen(border, 1.1))
+        painter.drawPath(path)
+
+        btn_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
+        painter.setFont(btn_font)
+        painter.setPen(fg)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
     def _paint_current_pressed_bar(
         self,
         painter: QPainter,
@@ -592,7 +771,7 @@ class KeyOverlayWindow(QWidget):
 
         max_x = int(bar_rect.right()) - 6
         x = 14
-        label_font = QFont(self.config.font_family, max(9, self.config.font_size - 3), QFont.Weight.Bold)
+        label_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
         painter.setFont(label_font)
         painter.setPen(QColor("#94A3B8"))
         painter.drawText(QRect(x, top_y, 38, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
@@ -602,7 +781,11 @@ class KeyOverlayWindow(QWidget):
             painter.setPen(QColor("#64748B"))
             painter.drawText(QRect(x, top_y, max(10, max_x - x), bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
         else:
-            badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 2), QFont.Weight.Bold)
+            badge_font = QFont(
+                self.config.font_family,
+                max(9, min(13, self.config.font_size - 2)),
+                QFont.Weight.Bold,
+            )
             for badge in pressed:
                 w_used = self._draw_badge(
                     painter,
@@ -641,25 +824,27 @@ class KeyOverlayWindow(QWidget):
             accent_color = QColor("#38BDF8") if entry.ended_at is None else QColor("#64748B")
             painter.fillRect(QRect(4, y + 4, 3, row_h - 8), accent_color)
 
-        # 1. フレーム数（60fps 基準）
+        # 1. フレーム数（60fps 基準・フォントサイズに合わせて幅を自動拡張）
         if self.config.show_frame_count:
             frames = entry.duration_frames(now, fps=self.config.fps_base)
             frame_text = f"{frames:>3}f"
-            frame_font = QFont("Consolas", max(9, self.config.font_size - 2), QFont.Weight.Bold)
+            frame_font = QFont("Consolas", max(8, self.config.font_size - 2), QFont.Weight.Bold)
             painter.setFont(frame_font)
 
-            frame_rect = QRect(x, y + 3, 40, row_h - 6)
+            frame_w = max(40, int(self.config.font_size * 3.2))
+            frame_rect = QRect(x, y + 3, frame_w, row_h - 6)
             path = QPainterPath()
             path.addRoundedRect(QRectF(frame_rect), 4, 4)
             painter.fillPath(path, QColor(15, 23, 42, 185))
             painter.setPen(QColor("#38BDF8") if entry.ended_at is None else QColor("#CBD5E1"))
             painter.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, frame_text)
-            x += 46
+            x += frame_w + 6
 
-        # 2. WASD 8方向矢印カラム
+        # 2. WASD 8方向矢印カラム（フォントサイズに合わせて幅を自動拡張）
         if self.config.wasd_as_direction:
             dir_text = entry.direction or "・"
-            dir_rect = QRect(x, y + 3, 26, row_h - 6)
+            dir_w = max(26, int(self.config.font_size * 2.0))
+            dir_rect = QRect(x, y + 3, dir_w, row_h - 6)
             dir_path = QPainterPath()
             dir_path.addRoundedRect(QRectF(dir_rect), 5, 5)
             is_neutral = dir_text == "・"
@@ -675,10 +860,10 @@ class KeyOverlayWindow(QWidget):
             dir_font = QFont(self.config.font_family, self.config.font_size, QFont.Weight.Bold)
             painter.setFont(dir_font)
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
-            x += 32
+            x += dir_w + 6
 
         # 3. キー・マウスバッジ群
-        badge_font = QFont(self.config.font_family, max(10, self.config.font_size - 1), QFont.Weight.Bold)
+        badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 1), QFont.Weight.Bold)
         for badge in entry.badges:
             is_held = is_newest and entry.ended_at is None and self.engine.is_pressed(badge.code)
             used_w = self._draw_badge(

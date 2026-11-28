@@ -7,7 +7,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from key_overlay.config import OverlayConfig
+from key_overlay.config import (
+    OverlayConfig,
+    compute_max_rows_for_height,
+    compute_row_height_for_font,
+)
+from key_overlay.history import KeyHistoryEngine
 from key_overlay.logger import JsonlInputLogger
 from key_overlay.models import DeviceType, InputAction, InputEvent
 from key_overlay.providers.base import EventCallback, InputManager, InputProvider
@@ -50,7 +55,7 @@ class TestConfigAndUtils(unittest.TestCase):
             cfg = OverlayConfig(
                 x=120,
                 y=240,
-                width=50,  # 下限 200 に丸められる
+                width=50,  # 下限 220 に丸められる
                 opacity=5.0,  # 上限 1.0 に丸められる
                 key_aliases={"MOUSE_MB4": "武器PA"},
             )
@@ -59,9 +64,40 @@ class TestConfigAndUtils(unittest.TestCase):
             loaded = OverlayConfig.load(cfg_path)
             self.assertEqual(loaded.x, 120)
             self.assertEqual(loaded.y, 240)
-            self.assertEqual(loaded.width, 200)
+            self.assertEqual(loaded.width, 220)
             self.assertEqual(loaded.opacity, 1.0)
             self.assertEqual(loaded.resolve_label("MOUSE_MB4", "MB4"), "武器PA")
+
+    def test_dynamic_max_rows_and_font_scaling(self) -> None:
+        small_rows = compute_max_rows_for_height(300, row_height=30)
+        large_rows = compute_max_rows_for_height(900, row_height=30)
+        self.assertGreater(large_rows, small_rows)
+        self.assertGreaterEqual(large_rows, 25)
+
+        # フォントサイズが大きくなると行高が増え、同じ縦幅なら最大行数が調整される
+        row_h_small = compute_row_height_for_font(10)
+        row_h_large = compute_row_height_for_font(22)
+        self.assertGreater(row_h_large, row_h_small)
+        self.assertGreater(
+            compute_max_rows_for_height(600, row_h_small),
+            compute_max_rows_for_height(600, row_h_large),
+        )
+
+        # リサイズに合わせて履歴エンジンの最大保持件数が増えること
+        cfg = OverlayConfig(height=900, font_size=13, merge_window_ms=0)
+        cfg.sync_metrics_to_layout()
+        engine = KeyHistoryEngine(cfg)
+        for i in range(cfg.max_rows + 5):
+            engine.process_event(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code=f"KEY_{i}",
+                    label=str(i),
+                    action=InputAction.PRESS,
+                    timestamp=1.0 + i * 0.1,
+                )
+            )
+        self.assertEqual(len(engine.entries), cfg.max_rows)
 
     def test_broken_config_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
