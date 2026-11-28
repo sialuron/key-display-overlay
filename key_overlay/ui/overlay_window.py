@@ -210,6 +210,8 @@ class KeyOverlayWindow(QWidget):
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
         self._quit_btn_rect = QRect()
+        self._preset_select_rect = QRect()
+        self._preset_edit_rect = QRect()
         self._hovered_btn: str | None = None
 
         self._setup_window()
@@ -598,6 +600,14 @@ class KeyOverlayWindow(QWidget):
             if self._quit_btn_rect.contains(pos):
                 self._on_quit()
                 return
+            if self._preset_select_rect.contains(pos):
+                self._rebuild_preset_menu()
+                popup_pos = self.mapToGlobal(self._preset_select_rect.bottomLeft())
+                self._preset_menu.popup(popup_pos)
+                return
+            if self._preset_edit_rect.contains(pos):
+                self._on_open_preset_editor()
+                return
             if (
                 pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
                 and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
@@ -633,6 +643,12 @@ class KeyOverlayWindow(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._quit_btn_rect.contains(pos):
             hovered = "quit"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._preset_select_rect.contains(pos):
+            hovered = "preset_select"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._preset_edit_rect.contains(pos):
+            hovered = "preset_edit"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif (
             pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
@@ -678,7 +694,7 @@ class KeyOverlayWindow(QWidget):
             panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
             painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
 
-        # 配置調整モードの枠線・ガイド・フォントサイズ＆終了ボタン（ロック時はすべて非表示）
+        # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
         top_y = 8
         btn_reserve = _LOCK_BTN_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
@@ -704,6 +720,9 @@ class KeyOverlayWindow(QWidget):
             # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
             top_y = self._paint_edit_toolbar(painter, top_y, rect.width())
 
+            # プリセット選択＆編集ツールバー（配置調整中のみ表示）
+            top_y = self._paint_preset_toolbar(painter, top_y, rect.width())
+
             # 右下リサイズハンドル
             painter.setPen(QPen(QColor("#38BDF8"), 2.0))
             w, h = rect.width(), rect.height()
@@ -713,6 +732,8 @@ class KeyOverlayWindow(QWidget):
             self._font_minus_rect = QRect()
             self._font_plus_rect = QRect()
             self._quit_btn_rect = QRect()
+            self._preset_select_rect = QRect()
+            self._preset_edit_rect = QRect()
             self._hovered_btn = None
 
         # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
@@ -834,6 +855,75 @@ class KeyOverlayWindow(QWidget):
 
         return top_y + bar_h + 6
 
+    def _paint_preset_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
+        """配置調整モード専用のプリセット選択＆編集バーを描画する。"""
+        bar_h = 28
+        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        bar_path = QPainterPath()
+        bar_path.addRoundedRect(bar_rect, 6, 6)
+        painter.fillPath(bar_path, QColor(15, 23, 42, 215))
+        painter.setPen(QPen(QColor(251, 191, 36, 150), 1.0))
+        painter.drawPath(bar_path)
+
+        btn_h = 22
+        btn_y = top_y + (bar_h - btn_h) // 2
+
+        label_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+        painter.setFont(label_font)
+        painter.setPen(QColor("#FDE68A"))
+        x = 14
+        label_w = 50
+        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "プリセット")
+        x += label_w + 4
+
+        # 右端に「編集」ボタン
+        edit_w = 46
+        edit_x = int(bar_rect.right()) - edit_w - 4
+        self._preset_edit_rect = QRect(edit_x, btn_y, edit_w, btn_h)
+        self._draw_toolbar_button(
+            painter,
+            self._preset_edit_rect,
+            "編集",
+            enabled=True,
+            hovered=self._hovered_btn == "preset_edit",
+            accent="amber",
+        )
+
+        # 中央にプリセット選択ドロップダウン風ボタン
+        select_w = max(56, edit_x - x - 6)
+        self._preset_select_rect = QRect(x, btn_y, select_w, btn_h)
+        select_path = QPainterPath()
+        select_path.addRoundedRect(QRectF(self._preset_select_rect), 4, 4)
+        is_sel_hover = self._hovered_btn == "preset_select"
+        painter.fillPath(
+            select_path,
+            QColor(51, 65, 85, 235) if is_sel_hover else QColor(30, 41, 59, 230),
+        )
+        painter.setPen(
+            QPen(QColor("#FCD34D") if is_sel_hover else QColor(251, 191, 36, 160), 1.1)
+        )
+        painter.drawPath(select_path)
+
+        preset_name = self._active_preset.name if self._active_preset is not None else "なし"
+        sel_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+        painter.setFont(sel_font)
+        fm = QFontMetrics(sel_font)
+        elided_name = fm.elidedText(preset_name, Qt.TextElideMode.ElideRight, max(20, select_w - 22))
+        painter.setPen(QColor("#FEF3C7") if self._active_preset is not None else QColor("#94A3B8"))
+        painter.drawText(
+            QRect(x + 6, btn_y, max(16, select_w - 20), btn_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            elided_name,
+        )
+        painter.setPen(QColor("#FBBF24"))
+        painter.drawText(
+            QRect(x + select_w - 16, btn_y, 14, btn_h),
+            Qt.AlignmentFlag.AlignCenter,
+            "▾",
+        )
+
+        return top_y + bar_h + 6
+
     def _draw_toolbar_button(
         self,
         painter: QPainter,
@@ -843,6 +933,7 @@ class KeyOverlayWindow(QWidget):
         enabled: bool,
         hovered: bool,
         danger: bool = False,
+        accent: str = "cyan",
     ) -> None:
         path = QPainterPath()
         path.addRoundedRect(QRectF(rect), 4, 4)
@@ -854,6 +945,10 @@ class KeyOverlayWindow(QWidget):
             bg = QColor(220, 38, 38, 240) if hovered else QColor(127, 29, 29, 225)
             border = QColor("#FCA5A5") if hovered else QColor("#F87171")
             fg = QColor("#FFFFFF")
+        elif accent == "amber":
+            bg = QColor(217, 119, 6, 235) if hovered else QColor(69, 42, 8, 225)
+            border = QColor("#FDE68A") if hovered else QColor("#FBBF24")
+            fg = QColor("#FFFFFF") if hovered else QColor("#FEF3C7")
         elif hovered:
             bg = QColor(14, 165, 233, 230)
             border = QColor("#7DD3FC")
