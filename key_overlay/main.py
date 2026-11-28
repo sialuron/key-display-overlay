@@ -43,6 +43,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="起動直後から配置調整モード（クリック透過 OFF）で開く",
     )
     parser.add_argument(
+        "--preset",
+        type=str,
+        default=None,
+        help="使用するプリセット ID（例: pso2ngs_default、空文字 \"\" で OFF）",
+    )
+    parser.add_argument(
         "--config",
         type=Path,
         default=DEFAULT_CONFIG_PATH,
@@ -76,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     config = OverlayConfig.load(args.config)
     if args.edit:
         config.click_through = False
+    if args.preset is not None:
+        config.active_preset = args.preset
 
     event_logger: JsonlInputLogger | None = None
     if args.log_jsonl is not None:

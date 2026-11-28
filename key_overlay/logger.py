@@ -26,12 +26,12 @@ class JsonlInputLogger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fp = self.path.open("a", encoding="utf-8")
 
-    def write(self, event: InputEvent) -> None:
+    def write(self, event: InputEvent, keyword: str = "") -> None:
         if self._fp is None:
             return
         if self._start_monotonic is None:
             self._start_monotonic = event.timestamp
-        record = {
+        record: dict[str, object] = {
             "wall_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "rel_sec": round(event.timestamp - self._start_monotonic, 4),
             "device": event.device_type.value,
@@ -41,6 +41,8 @@ class JsonlInputLogger:
             "category": event.category.value,
             "value": event.value,
         }
+        if keyword:
+            record["keyword"] = keyword
         self._fp.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._fp.flush()
 

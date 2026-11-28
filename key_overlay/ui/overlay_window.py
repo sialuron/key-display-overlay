@@ -14,11 +14,12 @@ import sys
 import time
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QIcon,
@@ -39,11 +40,13 @@ from ..config import (
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
 from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory
+from ..presets import ActionPreset, PresetManager
 from ..win32_window import (
     apply_floating_button_style,
     apply_overlay_window_style,
     keep_window_topmost,
 )
+from .preset_dialog import PresetEditorDialog
 
 # カテゴリ別カラーパレット: (通常背景, 押下中背景, 枠線色, 文字色)
 _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
@@ -183,6 +186,7 @@ class KeyOverlayWindow(QWidget):
         config: OverlayConfig,
         config_path: Path | None = None,
         event_logger: JsonlInputLogger | None = None,
+        presets_dir: Path | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -190,6 +194,10 @@ class KeyOverlayWindow(QWidget):
         self.event_logger = event_logger
         self.config.sync_metrics_to_layout()
         self.engine = KeyHistoryEngine(config)
+        self.preset_manager = PresetManager(presets_dir)
+        self._active_preset: ActionPreset | None = self.preset_manager.get(
+            self.config.active_preset
+        )
         self._event_queue: queue.Queue[InputEvent] = queue.Queue()
 
         self._click_through = config.click_through
@@ -357,10 +365,17 @@ class KeyOverlayWindow(QWidget):
         act_frames.triggered.connect(self._on_toggle_frames)
         menu.addAction(act_frames)
 
+        # プリセット（特定キー → アクションキーワード）サブメニュー
+        self._preset_menu = menu.addMenu("プリセット")
+        self._preset_group: QActionGroup | None = None
+        self._rebuild_preset_menu()
+
+        menu.addSeparator()
+
         # 背景パネルの濃さサブメニュー
         bg_menu = menu.addMenu("背景パネルの透過")
-        bg_group = QActionGroup(self)
-        bg_group.setExclusive(True)
+        self._bg_group = QActionGroup(self)
+        self._bg_group.setExclusive(True)
         for label, alpha in (
             ("完全透過（文字・バッジのみ）", 0),
             ("うっすら暗背景（視認性アップ）", 90),
@@ -370,7 +385,7 @@ class KeyOverlayWindow(QWidget):
             act.setCheckable(True)
             act.setChecked(self.config.panel_background_alpha == alpha)
             act.triggered.connect(lambda _checked, a=alpha: self._set_bg_alpha(a))
-            bg_group.addAction(act)
+            self._bg_group.addAction(act)
             bg_menu.addAction(act)
 
         menu.addSeparator()
@@ -386,6 +401,76 @@ class KeyOverlayWindow(QWidget):
         self._tray.setContextMenu(menu)
         self._tray.activated.connect(self._on_tray_activated)
         self._tray.show()
+
+    def _rebuild_preset_menu(self) -> None:
+        self._preset_menu.clear()
+        self._preset_group = QActionGroup(self)
+        self._preset_group.setExclusive(True)
+
+        act_none = QAction("なし（キーワード非表示）", self)
+        act_none.setCheckable(True)
+        act_none.setChecked(not self.config.active_preset)
+        act_none.triggered.connect(lambda _checked: self._select_preset(""))
+        self._preset_group.addAction(act_none)
+        self._preset_menu.addAction(act_none)
+
+        for preset in self.preset_manager.list_presets():
+            act = QAction(preset.name, self)
+            act.setCheckable(True)
+            act.setChecked(self.config.active_preset == preset.preset_id)
+            act.triggered.connect(
+                lambda _checked, pid=preset.preset_id: self._select_preset(pid)
+            )
+            self._preset_group.addAction(act)
+            self._preset_menu.addAction(act)
+
+        self._preset_menu.addSeparator()
+
+        act_edit = QAction("プリセットを編集...", self)
+        act_edit.triggered.connect(self._on_open_preset_editor)
+        self._preset_menu.addAction(act_edit)
+
+        act_open_dir = QAction("プリセットフォルダを開く", self)
+        act_open_dir.triggered.connect(self._on_open_presets_folder)
+        self._preset_menu.addAction(act_open_dir)
+
+        act_reload = QAction("プリセットを再読み込み", self)
+        act_reload.triggered.connect(self._on_reload_presets)
+        self._preset_menu.addAction(act_reload)
+
+    def _select_preset(self, preset_id: str) -> None:
+        self.config.active_preset = preset_id
+        self._active_preset = self.preset_manager.get(preset_id)
+        self.config.save(self.config_path)
+        self._rebuild_preset_menu()
+        self.update()
+
+    def _on_open_preset_editor(self) -> None:
+        self.preset_manager.reload()
+        dlg = PresetEditorDialog(
+            preset_manager=self.preset_manager,
+            active_preset_id=self.config.active_preset,
+        )
+        if dlg.exec():
+            self._select_preset(dlg.selected_preset_id)
+        else:
+            # 削除・新規作成後にキャンセルされた場合も一覧を最新化
+            self._active_preset = self.preset_manager.get(self.config.active_preset)
+            if self.config.active_preset and self._active_preset is None:
+                self.config.active_preset = ""
+                self.config.save(self.config_path)
+            self._rebuild_preset_menu()
+            self.update()
+
+    def _on_open_presets_folder(self) -> None:
+        self.preset_manager.presets_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.preset_manager.presets_dir)))
+
+    def _on_reload_presets(self) -> None:
+        self.preset_manager.reload()
+        self._active_preset = self.preset_manager.get(self.config.active_preset)
+        self._rebuild_preset_menu()
+        self.update()
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -468,7 +553,12 @@ class KeyOverlayWindow(QWidget):
             except queue.Empty:
                 break
             if self.event_logger is not None:
-                self.event_logger.write(ev)
+                kw = (
+                    self._active_preset.resolve_single_code(ev.code, ev.label)
+                    if self._active_preset is not None
+                    else ""
+                )
+                self.event_logger.write(ev, keyword=kw)
             if self.engine.process_event(ev):
                 changed = True
 
@@ -868,9 +958,38 @@ class KeyOverlayWindow(QWidget):
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
             x += dir_w + 6
 
-        # 3. キー・マウスバッジ群
+        # 3. プリセットのアクションキーワード（ログの一番右側に表示）を先に幅計算
+        keyword_text = (
+            self._active_preset.resolve_for_badges(entry.badges)
+            if self._active_preset is not None
+            else ""
+        )
+        badges_right_limit = width - 10
+        kw_rect: QRectF | None = None
+        kw_elided = ""
+        kw_font = QFont(
+            self.config.font_family,
+            max(9, self.config.font_size - 1),
+            QFont.Weight.DemiBold,
+        )
+
+        if keyword_text:
+            kw_fm = QFontMetrics(kw_font)
+            max_kw_w = max(64, int((width - x - 18) * 0.55))
+            kw_elided = kw_fm.elidedText(
+                keyword_text, Qt.TextElideMode.ElideRight, max(24, max_kw_w - 14)
+            )
+            kw_box_w = min(max_kw_w, kw_fm.horizontalAdvance(kw_elided) + 14)
+            kw_x = width - 10 - kw_box_w
+            if kw_x > x + 32:
+                kw_rect = QRectF(kw_x, y + 3, kw_box_w, row_h - 6)
+                badges_right_limit = int(kw_x) - 6
+
+        # 4. キー・マウスバッジ群
         badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 1), QFont.Weight.Bold)
         for badge in entry.badges:
+            if x >= badges_right_limit - 24:
+                break
             is_held = is_newest and entry.ended_at is None and self.engine.is_pressed(badge.code)
             used_w = self._draw_badge(
                 painter,
@@ -883,8 +1002,23 @@ class KeyOverlayWindow(QWidget):
                 alpha=1.0,
             )
             x += used_w + 5
-            if x > width - 24:
-                break
+
+        # 5. 右端アクションキーワードの描画
+        if kw_rect is not None and kw_elided:
+            is_active_row = is_newest and entry.ended_at is None
+            kw_path = QPainterPath()
+            kw_path.addRoundedRect(kw_rect, 5, 5)
+            bg_color = QColor(42, 28, 6, 225) if is_active_row else QColor(15, 23, 42, 200)
+            border_color = QColor("#FBBF24") if is_active_row else QColor(251, 191, 36, 130)
+            text_color = QColor("#FFFFFF") if is_active_row else QColor("#FEF3C7")
+
+            painter.fillPath(kw_path, bg_color)
+            painter.setPen(QPen(border_color, 1.3 if is_active_row else 1.0))
+            painter.drawPath(kw_path)
+
+            painter.setFont(kw_font)
+            painter.setPen(text_color)
+            painter.drawText(kw_rect, Qt.AlignmentFlag.AlignCenter, kw_elided)
 
         painter.restore()
 

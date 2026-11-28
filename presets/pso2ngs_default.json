@@ -1,0 +1,23 @@
+{
+  "name": "PSO2:NGS 標準（キーボード＋マウス）",
+  "description": "PSO2:NGS の一般的なキーボード・マウス操作プリセット（環境に合わせて自由に編集してください）",
+  "bindings": {
+    "MOUSE_LMB": "通常攻撃",
+    "MOUSE_RMB": "武器アクション",
+    "MOUSE_MMB": "サブパレット実行",
+    "MOUSE_MB4": "PA1",
+    "MOUSE_MB5": "PA2",
+    "MOUSE_WHEEL_UP": "パレット↑",
+    "MOUSE_WHEEL_DOWN": "パレット↓",
+    "KEY_LSHIFT": "ステップ回避",
+    "KEY_SPACE": "ジャンプ",
+    "KEY_E": "アクセス / 決定",
+    "KEY_F": "フォトンブラスト",
+    "KEY_Q": "ロックオン",
+    "KEY_R": "裏パレット切替",
+    "KEY_X": "ステップ回避"
+  },
+  "combos": {
+    "KEY_LSHIFT+MOUSE_LMB": "ステップアタック"
+  }
+}

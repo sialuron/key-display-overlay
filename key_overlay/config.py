@@ -41,7 +41,7 @@ class OverlayConfig:
     # ウィンドウ配置・サイズ
     x: int = 40
     y: int = 160
-    width: int = 340
+    width: int = 400
     height: int = 560
 
     # 表示スタイル
@@ -53,6 +53,9 @@ class OverlayConfig:
     show_frame_count: bool = True  # 左側に 60fps フレーム数を表示
     fps_base: int = 60
     merge_window_ms: int = 40  # 同時押しとして 1 行にまとめる許容時間 (ms)
+
+    # プリセット（特定キー → アクションキーワードをログ右端に表示）
+    active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
 
     # 見た目・透過度
     font_family: str = "Segoe UI"
