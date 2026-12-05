@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import queue
 import sys
@@ -23,6 +24,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -33,13 +35,15 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 from ..config import (
     FONT_SIZE_MAX,
     FONT_SIZE_MIN,
+    FOOTER_RESERVED_HEIGHT,
+    SUPPORTED_FPS_OPTIONS,
     OverlayConfig,
     compute_max_rows_for_height,
     compute_row_height_for_font,
 )
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
-from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory
+from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
 from ..presets import ActionPreset, PresetManager
 from ..win32_window import (
     apply_floating_button_style,
@@ -208,6 +212,8 @@ class KeyOverlayWindow(QWidget):
         self._resize_start_pos = QPoint()
         self._resize_start_size = (config.width, config.height)
         self._topmost_tick = 0
+        self._session_started_at = time.monotonic()
+        self._last_timer_second = -1
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
         self._quit_btn_rect = QRect()
@@ -278,7 +284,11 @@ class KeyOverlayWindow(QWidget):
     def _sync_layout_metrics(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高と最大ログ行数を自動調整する。"""
         self.config.row_height = compute_row_height_for_font(self.config.font_size)
-        self.config.max_rows = compute_max_rows_for_height(self.height(), self.config.row_height)
+        self.config.max_rows = compute_max_rows_for_height(
+            self.height(),
+            self.config.row_height,
+            show_footer=self.config.show_session_timer,
+        )
         self.engine.sync_max_rows()
 
     def _change_font_size(self, delta: int) -> None:
@@ -363,11 +373,57 @@ class KeyOverlayWindow(QWidget):
         act_pressed_bar.triggered.connect(self._on_toggle_pressed_bar)
         menu.addAction(act_pressed_bar)
 
-        act_frames = QAction("継続フレーム数 (60fps) を表示", self)
+        act_frames = QAction("継続時間（フレーム数等）を表示", self)
         act_frames.setCheckable(True)
         act_frames.setChecked(self.config.show_frame_count)
         act_frames.triggered.connect(self._on_toggle_frames)
         menu.addAction(act_frames)
+
+        # 継続時間の単位 / 基準 FPS サブメニュー
+        fps_menu = menu.addMenu("基準 FPS / 時間表示")
+        self._fps_group = QActionGroup(self)
+        self._fps_group.setExclusive(True)
+        for fps_val in SUPPORTED_FPS_OPTIONS:
+            suffix = "・標準" if fps_val == 60 else ""
+            act = QAction(f"フレーム数 ({fps_val}fps{suffix})", self)
+            act.setCheckable(True)
+            act.setChecked(
+                self.config.duration_display_mode == "frames"
+                and self.config.fps_base == fps_val
+            )
+            act.triggered.connect(
+                lambda _checked, f=fps_val: self._set_duration_mode("frames", fps=f)
+            )
+            self._fps_group.addAction(act)
+            fps_menu.addAction(act)
+
+        fps_menu.addSeparator()
+        for label, mode_val in (
+            ("秒数表示 (例: 0.25s)", "seconds"),
+            ("ミリ秒表示 (例: 250ms)", "milliseconds"),
+        ):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(self.config.duration_display_mode == mode_val)
+            act.triggered.connect(
+                lambda _checked, m=mode_val: self._set_duration_mode(m)
+            )
+            self._fps_group.addAction(act)
+            fps_menu.addAction(act)
+
+        act_anim = QAction("グラフィカルアニメーション", self)
+        act_anim.setCheckable(True)
+        act_anim.setChecked(self.config.enable_animations)
+        act_anim.triggered.connect(self._on_toggle_animations)
+        menu.addAction(act_anim)
+
+        act_timer = QAction("起動時間（プレイ時間）を下部に表示", self)
+        act_timer.setCheckable(True)
+        act_timer.setChecked(self.config.show_session_timer)
+        act_timer.triggered.connect(self._on_toggle_session_timer)
+        menu.addAction(act_timer)
+
+        menu.addSeparator()
 
         # プリセット（特定キー → アクションキーワード）サブメニュー
         self._preset_menu = menu.addMenu("プリセット")
@@ -535,6 +591,24 @@ class KeyOverlayWindow(QWidget):
         self.config.save(self.config_path)
         self.update()
 
+    def _set_duration_mode(self, mode: str, *, fps: int | None = None) -> None:
+        self.config.duration_display_mode = mode
+        if fps is not None:
+            self.config.fps_base = fps
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_animations(self, checked: bool) -> None:
+        self.config.enable_animations = checked
+        self.config.save(self.config_path)
+        self.update()
+
+    def _on_toggle_session_timer(self, checked: bool) -> None:
+        self.config.show_session_timer = checked
+        self._sync_layout_metrics()
+        self.config.save(self.config_path)
+        self.update()
+
     def _set_bg_alpha(self, alpha: int) -> None:
         self.config.panel_background_alpha = alpha
         self.config.save(self.config_path)
@@ -582,10 +656,24 @@ class KeyOverlayWindow(QWidget):
                 )
                 self.event_logger.write(ev, keyword=kw)
 
-        # 現在進行中（ホールド中）の行がある場合はフレーム数カウントを毎フレーム更新
+        now = time.monotonic()
         entries = self.engine.entries
         has_active_hold = bool(entries and entries[0].ended_at is None)
-        if changed or has_active_hold:
+        anim_active = bool(
+            self.config.enable_animations
+            and entries
+            and (now - entries[0].started_at) < 0.30
+        )
+
+        # 起動時間（秒単位）の更新チェック
+        timer_ticked = False
+        if self.config.show_session_timer:
+            elapsed_sec = int(now - self._session_started_at)
+            if elapsed_sec != self._last_timer_second:
+                self._last_timer_second = elapsed_sec
+                timer_ticked = True
+
+        if changed or has_active_hold or anim_active or timer_ticked:
             self.update()
 
         # 約 1 秒ごとに最前面属性を軽くリフレッシュ（仮想フルスクリーン復帰対策）
@@ -761,20 +849,33 @@ class KeyOverlayWindow(QWidget):
                 top_y,
                 rect.width(),
                 reserve_right=reserve_right,
+                now=now,
             )
         elif self._click_through:
             # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
             top_y += _LOCK_BTN_HEIGHT + 6
 
-        # 格ゲー風キー履歴リスト描画
+        # 格ゲー風キー履歴リスト描画（下部プレイ時間フッター分の余白を確保）
         entries = self.engine.entries
         row_h = self.config.row_height
-        available_h = max(0, rect.height() - top_y - 8)
+        footer_h = FOOTER_RESERVED_HEIGHT if self.config.show_session_timer else 0
+        available_h = max(0, rect.height() - top_y - 8 - footer_h)
         visible_count = min(len(entries), self.config.max_rows, max(1, available_h // row_h))
         visible_entries = entries[:visible_count]
 
         if not self.config.newest_on_top:
             visible_entries = list(reversed(visible_entries))
+
+        push_offset = 0.0
+        if self.config.enable_animations and entries:
+            newest_age = max(0.0, now - entries[0].started_at)
+            if newest_age < 0.14:
+                p = newest_age / 0.14
+                eased = 1.0 - (1.0 - p) ** 3
+                push_offset = (1.0 - eased) * (row_h * 0.65)
+
+        painter.save()
+        painter.setClipRect(QRect(0, top_y - 2, rect.width(), max(0, available_h + 4)))
 
         for idx, entry in enumerate(visible_entries):
             age_index = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
@@ -783,11 +884,91 @@ class KeyOverlayWindow(QWidget):
                 ratio = age_index / max(1, visible_count - 1)
                 row_alpha = max(0.35, self.config.opacity * (1.0 - 0.50 * ratio))
 
-            y = top_y + idx * row_h
             is_newest = age_index == 0
-            self._paint_history_row(painter, entry, y, row_h, rect.width(), now, row_alpha, is_newest)
+            y_pos = float(top_y + idx * row_h)
+            if push_offset > 0.0 and not is_newest:
+                y_pos = (y_pos - push_offset) if self.config.newest_on_top else (y_pos + push_offset)
+
+            self._paint_history_row(
+                painter,
+                entry,
+                int(round(y_pos)),
+                row_h,
+                rect.width(),
+                now,
+                row_alpha,
+                is_newest,
+            )
+
+        painter.restore()
+
+        # 画面下部の起動時間（プレイ時間）フッター描画
+        if self.config.show_session_timer:
+            self._paint_session_footer(painter, rect, now)
 
         painter.end()
+
+    def _paint_session_footer(self, painter: QPainter, rect: QRect, now: float) -> None:
+        """画面下部に小さくツール起動時間（プレイ時間）と現在の基準 FPS/単位を描画する。"""
+        footer_h = 18
+        y = rect.height() - footer_h - 4
+        if y < 0:
+            return
+
+        painter.save()
+        painter.setOpacity(max(0.55, self.config.opacity * 0.92))
+
+        elapsed_text = format_elapsed_hms(now - self._session_started_at)
+        label_text = f"PLAY {elapsed_text}"
+        timer_font = QFont("Consolas", 8, QFont.Weight.Bold)
+        painter.setFont(timer_font)
+        fm = QFontMetrics(timer_font)
+
+        pill_w = fm.horizontalAdvance(label_text) + 22
+        left_x = 10
+        pill_rect = QRectF(left_x, y, pill_w, footer_h)
+        pill_path = QPainterPath()
+        pill_path.addRoundedRect(pill_rect, 4, 4)
+        painter.fillPath(pill_path, QColor(15, 23, 42, 180))
+        painter.setPen(QPen(QColor(148, 163, 184, 80), 0.9))
+        painter.drawPath(pill_path)
+
+        # 稼働インジケーター（小さなシアン点）
+        dot_y = y + (footer_h - 5) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#38BDF8"))
+        painter.drawEllipse(QRectF(left_x + 6, dot_y, 5, 5))
+
+        painter.setPen(QColor("#CBD5E1"))
+        painter.drawText(
+            QRectF(left_x + 14, y, pill_w - 18, footer_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            label_text,
+        )
+
+        # 右下に現在の基準 FPS / 時間単位を小さく表示（配置調整中はリサイズハンドルを避ける）
+        if self.config.show_frame_count:
+            if self.config.duration_display_mode == "seconds":
+                unit_text = "SEC"
+            elif self.config.duration_display_mode == "milliseconds":
+                unit_text = "MS"
+            else:
+                unit_text = f"{self.config.fps_base}fps"
+
+            right_margin = 22 if not self._click_through else 10
+            unit_w = fm.horizontalAdvance(unit_text) + 12
+            unit_x = rect.width() - right_margin - unit_w
+            if unit_x > left_x + pill_w + 8:
+                unit_rect = QRectF(unit_x, y, unit_w, footer_h)
+                unit_path = QPainterPath()
+                unit_path.addRoundedRect(unit_rect, 4, 4)
+                painter.fillPath(unit_path, QColor(15, 23, 42, 165))
+                painter.setPen(QPen(QColor(56, 189, 248, 95), 0.9))
+                painter.drawPath(unit_path)
+                painter.setPen(QColor("#7DD3FC"))
+                painter.drawText(unit_rect, Qt.AlignmentFlag.AlignCenter, unit_text)
+
+        painter.restore()
 
     def _paint_edit_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
         """配置調整モード専用のフォントサイズ調整・最大行数・終了ボタンバーを描画する。"""
@@ -991,6 +1172,7 @@ class KeyOverlayWindow(QWidget):
         width: int,
         *,
         reserve_right: int = 0,
+        now: float = 0.0,
     ) -> int:
         bar_h = _LOCK_BTN_HEIGHT
         pressed = self.engine.get_pressed_badges()
@@ -1045,6 +1227,7 @@ class KeyOverlayWindow(QWidget):
                     badge_font,
                     is_held=True,
                     alpha=self.config.opacity,
+                    now=now,
                 )
                 x += w_used + 5
                 if x > max_x - 28:
@@ -1064,29 +1247,85 @@ class KeyOverlayWindow(QWidget):
         is_newest: bool,
     ) -> None:
         painter.save()
-        painter.setOpacity(alpha)
+
+        anim_on = self.config.enable_animations
+        entry_age = max(0.0, now - entry.started_at)
+        effective_alpha = alpha
+
+        # グラフィカルアニメーション ON 時: スライドイン・フェードイン・サイバーハイライト
+        if anim_on:
+            if entry_age < 0.18:
+                t = entry_age / 0.18
+                eased = 1.0 - (1.0 - t) ** 3
+                slide_x = -18.0 * (1.0 - eased)
+                effective_alpha = alpha * (0.25 + 0.75 * eased)
+                painter.translate(slide_x, 0.0)
+
+        painter.setOpacity(effective_alpha)
+
+        if anim_on and entry_age < 0.26:
+            flash = 1.0 - (entry_age / 0.26)
+            flash_eased = flash * flash
+            sweep_rect = QRectF(6, y + 1, max(20, width - 12), row_h - 2)
+            sweep_path = QPainterPath()
+            sweep_path.addRoundedRect(sweep_rect, 6, 6)
+            grad = QLinearGradient(sweep_rect.left(), sweep_rect.top(), sweep_rect.right(), sweep_rect.top())
+            if entry.is_back_palette:
+                grad.setColorAt(0.0, QColor(232, 121, 249, int(105 * flash_eased)))
+                grad.setColorAt(0.45, QColor(168, 85, 247, int(45 * flash_eased)))
+                grad.setColorAt(1.0, QColor(168, 85, 247, 0))
+            else:
+                grad.setColorAt(0.0, QColor(56, 189, 248, int(95 * flash_eased)))
+                grad.setColorAt(0.45, QColor(14, 165, 233, int(40 * flash_eased)))
+                grad.setColorAt(1.0, QColor(14, 165, 233, 0))
+            painter.fillPath(sweep_path, grad)
 
         x = 10
 
         # 最新行の左端にアクセントラインを表示
         if is_newest:
-            accent_color = QColor("#38BDF8") if entry.ended_at is None else QColor("#64748B")
+            is_holding = entry.ended_at is None
+            if anim_on and is_holding:
+                pulse = 0.55 + 0.45 * math.sin(now * 8.0)
+                glow_color = (
+                    QColor(232, 121, 249, int(110 * pulse))
+                    if entry.is_back_palette
+                    else QColor(56, 189, 248, int(115 * pulse))
+                )
+                painter.fillRect(QRect(2, y + 2, 7, row_h - 4), glow_color)
+            accent_color = (
+                QColor("#E879F9") if (is_holding and entry.is_back_palette) else QColor("#38BDF8")
+            ) if is_holding else QColor("#64748B")
             painter.fillRect(QRect(4, y + 4, 3, row_h - 8), accent_color)
 
-        # 1. フレーム数（60fps 基準・フォントサイズに合わせて幅を自動拡張）
+        # 1. フレーム数 / 秒 / ミリ秒表示（設定した FPS・単位・フォントサイズに合わせて幅を自動拡張）
         if self.config.show_frame_count:
-            frames = entry.duration_frames(now, fps=self.config.fps_base)
-            frame_text = f"{frames:>3}f"
+            duration_text = entry.format_duration(
+                now,
+                mode=self.config.duration_display_mode,
+                fps=self.config.fps_base,
+            )
             frame_font = QFont("Consolas", max(8, self.config.font_size - 2), QFont.Weight.Bold)
             painter.setFont(frame_font)
+            fm = QFontMetrics(frame_font)
 
-            frame_w = max(40, int(self.config.font_size * 3.2))
+            if self.config.duration_display_mode == "milliseconds":
+                base_min_w = max(52, int(self.config.font_size * 4.1))
+            elif self.config.duration_display_mode == "seconds":
+                base_min_w = max(48, int(self.config.font_size * 3.8))
+            else:
+                base_min_w = max(42, int(self.config.font_size * 3.3))
+
+            frame_w = max(base_min_w, fm.horizontalAdvance(duration_text) + 12)
             frame_rect = QRect(x, y + 3, frame_w, row_h - 6)
             path = QPainterPath()
             path.addRoundedRect(QRectF(frame_rect), 4, 4)
             painter.fillPath(path, QColor(15, 23, 42, 185))
+            if anim_on and entry.ended_at is None:
+                painter.setPen(QPen(QColor(56, 189, 248, 150), 1.0))
+                painter.drawPath(path)
             painter.setPen(QColor("#38BDF8") if entry.ended_at is None else QColor("#CBD5E1"))
-            painter.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, frame_text)
+            painter.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, duration_text)
             x += frame_w + 6
 
         # 2. WASD 8方向矢印カラム（フォントサイズに合わせて幅を自動拡張）
@@ -1101,7 +1340,13 @@ class KeyOverlayWindow(QWidget):
                 painter.fillPath(dir_path, QColor(15, 23, 42, 110))
                 painter.setPen(QColor("#475569"))
             else:
-                painter.fillPath(dir_path, QColor(12, 36, 56, 220))
+                if anim_on:
+                    dir_grad = QLinearGradient(dir_rect.left(), dir_rect.top(), dir_rect.left(), dir_rect.bottom())
+                    dir_grad.setColorAt(0.0, QColor(18, 52, 82, 230))
+                    dir_grad.setColorAt(1.0, QColor(10, 28, 46, 230))
+                    painter.fillPath(dir_path, dir_grad)
+                else:
+                    painter.fillPath(dir_path, QColor(12, 36, 56, 220))
                 painter.setPen(QPen(QColor("#38BDF8"), 1.2))
                 painter.drawPath(dir_path)
                 painter.setPen(QColor("#7DD3FC"))
@@ -1156,6 +1401,7 @@ class KeyOverlayWindow(QWidget):
                 badge_font,
                 is_held=is_held,
                 alpha=1.0,
+                now=now,
             )
             x += used_w + 5
 
@@ -1173,7 +1419,24 @@ class KeyOverlayWindow(QWidget):
                 border_color = QColor("#FBBF24") if is_active_row else QColor(251, 191, 36, 130)
                 text_color = QColor("#FFFFFF") if is_active_row else QColor("#FEF3C7")
 
-            painter.fillPath(kw_path, bg_color)
+            if anim_on and is_active_row:
+                pulse = 0.55 + 0.45 * math.sin(now * 8.0)
+                glow_rect = kw_rect.adjusted(-1.2, -1.2, 1.2, 1.2)
+                glow_path = QPainterPath()
+                glow_path.addRoundedRect(glow_rect, 6, 6)
+                glow_pen_color = QColor(border_color)
+                glow_pen_color.setAlpha(int(110 * pulse))
+                painter.setPen(QPen(glow_pen_color, 2.2))
+                painter.drawPath(glow_path)
+
+            if anim_on:
+                kw_grad = QLinearGradient(kw_rect.left(), kw_rect.top(), kw_rect.left(), kw_rect.bottom())
+                kw_grad.setColorAt(0.0, bg_color.lighter(115))
+                kw_grad.setColorAt(1.0, bg_color.darker(110))
+                painter.fillPath(kw_path, kw_grad)
+            else:
+                painter.fillPath(kw_path, bg_color)
+
             painter.setPen(QPen(border_color, 1.3 if is_active_row else 1.0))
             painter.drawPath(kw_path)
 
@@ -1194,6 +1457,7 @@ class KeyOverlayWindow(QWidget):
         *,
         is_held: bool,
         alpha: float,
+        now: float = 0.0,
     ) -> int:
         bg_hex, held_bg_hex, border_hex, text_hex = _CATEGORY_COLORS.get(
             badge.category,
@@ -1216,7 +1480,37 @@ class KeyOverlayWindow(QWidget):
             bg_color.setAlphaF(bg_color.alphaF() * alpha)
             border_color.setAlphaF(border_color.alphaF() * alpha)
 
-        painter.fillPath(path, bg_color)
+        if self.config.enable_animations:
+            # 押下中のパルス発光ボーダー
+            if is_held:
+                pulse = 0.5 + 0.5 * math.sin(now * 8.0)
+                glow_rect = rect.adjusted(-1.2, -1.2, 1.2, 1.2)
+                glow_path = QPainterPath()
+                glow_path.addRoundedRect(glow_rect, 6, 6)
+                glow_color = QColor(border_color)
+                glow_color.setAlpha(int((85 + 90 * pulse) * alpha))
+                painter.setPen(QPen(glow_color, 2.4))
+                painter.drawPath(glow_path)
+
+            # 立体的なキーキャップ風グラデーション塗り
+            grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+            top_color = bg_color.lighter(118)
+            bottom_color = bg_color.darker(112)
+            top_color.setAlpha(bg_color.alpha())
+            bottom_color.setAlpha(bg_color.alpha())
+            grad.setColorAt(0.0, top_color)
+            grad.setColorAt(1.0, bottom_color)
+            painter.fillPath(path, grad)
+
+            # 上辺ハイライト
+            painter.setPen(QPen(QColor(255, 255, 255, int((75 if is_held else 42) * alpha)), 0.9))
+            painter.drawLine(
+                QPoint(int(rect.left()) + 4, int(rect.top()) + 1),
+                QPoint(int(rect.right()) - 4, int(rect.top()) + 1),
+            )
+        else:
+            painter.fillPath(path, bg_color)
+
         painter.setPen(QPen(border_color, 1.8 if is_held else 1.1))
         painter.drawPath(path)
 

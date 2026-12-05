@@ -6,7 +6,14 @@ import unittest
 
 from key_overlay.config import OverlayConfig
 from key_overlay.history import KeyHistoryEngine
-from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
+from key_overlay.models import (
+    DeviceType,
+    HistoryEntry,
+    InputAction,
+    InputEvent,
+    KeyCategory,
+    format_elapsed_hms,
+)
 
 
 def make_key(
@@ -165,6 +172,27 @@ class TestKeyHistoryEngine(unittest.TestCase):
         engine.release_all(timestamp=1.5)
         self.assertEqual(engine.get_pressed_badges(), [])
         self.assertEqual(engine.entries[0].ended_at, 1.5)
+
+    def test_format_duration_modes_and_fps(self) -> None:
+        entry = HistoryEntry(entry_id=1, started_at=10.0, ended_at=10.25)
+        self.assertEqual(entry.format_duration(now=20.0, mode="frames", fps=30), "  8f")
+        self.assertEqual(entry.format_duration(now=20.0, mode="frames", fps=60), " 16f")
+        self.assertEqual(entry.format_duration(now=20.0, mode="frames", fps=120), " 31f")
+        self.assertEqual(entry.format_duration(now=20.0, mode="frames", fps=144), " 37f")
+        self.assertEqual(entry.format_duration(now=20.0, mode="frames", fps=160), " 41f")
+        self.assertEqual(entry.format_duration(now=20.0, mode="seconds", fps=60), "0.25s")
+        self.assertEqual(entry.format_duration(now=20.0, mode="milliseconds", fps=60), "250ms")
+
+        instant = HistoryEntry(entry_id=2, started_at=1.0, ended_at=1.0, is_instant_only=True)
+        self.assertEqual(instant.format_duration(now=5.0, mode="frames", fps=144), "  1f")
+        self.assertEqual(instant.format_duration(now=5.0, mode="seconds", fps=144), "0.00s")
+        self.assertEqual(instant.format_duration(now=5.0, mode="milliseconds", fps=144), "0ms")
+
+    def test_format_elapsed_hms(self) -> None:
+        self.assertEqual(format_elapsed_hms(-5.0), "00:00:00")
+        self.assertEqual(format_elapsed_hms(0.0), "00:00:00")
+        self.assertEqual(format_elapsed_hms(65.9), "00:01:05")
+        self.assertEqual(format_elapsed_hms(3661.2), "01:01:01")
 
 
 if __name__ == "__main__":

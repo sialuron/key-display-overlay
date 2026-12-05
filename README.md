@@ -8,7 +8,9 @@
   - 描画: `PySide6` + Win32 拡張スタイル（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE`）による独立ウィンドウ重ね合わせ
   - 入力取得: Windows 標準 **Raw Input API**（`RegisterRawInputDevices` + `RIDEV_INPUTSINK`）を `ctypes` で直接利用（グローバルフック `SetWindowsHookEx` 不使用）
 - **格ゲー風キーディスプレイ（コマンド履歴）**
-  - 60fps 基準のホールド継続フレーム数表示（例: `12f`）
+  - ホールド継続時間表示：PSO2:NGS の設定に合わせて **`30 / 60 / 120 / 144 / 160 fps`** から基準 FPS を選択可能（**秒 `0.25s`**・**ミリ秒 `250ms`** 表示にも対応）
+  - **グラフィカルアニメーション（ON/OFF 切替可）**：新規入力のスライドイン・サイバー発光スイープ・立体キーキャップ調グラデーション・押下中のパルス発光ボーダーでリッチに演出
+  - **プレイ時間（起動時間）表示**：画面下部に小さく `PLAY HH:MM:SS` と現在の基準 FPS を表示（終了時にリセット・非表示切替可）
   - `WASD` の 8 方向矢印変換（`↑ ↗ → ↘ ↓ ↙ ← ↖`、斜め入力の自動マージ＆SOCD ニュートラル対応。通常のキー表示にも切替可能）
   - 同時押しマージ（既定 `40ms` 以内の複数入力を 1 行に統合）
   - マウス対応: `LMB` / `RMB` / `MMB` / サイドボタン `MB4`・`MB5` / `Wheel↑`・`Wheel↓`
@@ -22,9 +24,9 @@
 
 ---
 
-## Windows EXE 版の使い方（Python 不要・試作版 `v0.0.1`）
+## Windows EXE 版の使い方（Python 不要・試作版 `v0.0.2`）
 
-単体実行ファイル **`NGSKeyDisplayOverlay_v0.0.1.exe`** として利用できます。
+単体実行ファイル **`NGSKeyDisplayOverlay_v0.0.2.exe`** として利用できます。
 
 - **黒いコンソール窓なし**で起動
 - **管理者権限（UAC）を自動で要求**（PSO2:NGS フォーカス中の Raw Input 受信にそのまま対応）
@@ -32,20 +34,20 @@
 
 ### 起動方法（配布を受け取った方向け）
 
-1. ZIP を解凍し、**`NGSKeyDisplayOverlay_v0.0.1.exe`** を任意のフォルダに置きます。
+1. ZIP を解凍し、**`NGSKeyDisplayOverlay_v0.0.2.exe`** を任意のフォルダに置きます。
 2. PSO2:NGS の画面設定を **「仮想フルスクリーン」**（またはウィンドウ）にします。
-3. **`NGSKeyDisplayOverlay_v0.0.1.exe`** をダブルクリックして起動します。
+3. **`NGSKeyDisplayOverlay_v0.0.2.exe`** をダブルクリックして起動します。
    - **「Windows によって PC が保護されました」と表示された場合**: 試作・未署名アプリのため初回のみ表示されます。「**詳細情報**」→「**実行**」を押すか、`.exe` を右クリック → **プロパティ** → 下部の「**許可する**」にチェックを入れて OK を押してください。
    - 管理者権限（UAC）の確認画面が表示されたら「**はい**」を選択してください。
 
 ### 入手方法 A: GitHub Actions から自動ビルド済み EXE をダウンロード
 
 1. GitHub リポジトリの **「Actions」** タブ → **「Build Windows EXE」** の最新実行を開く
-2. 下部の **Artifacts** から **`NGSKeyDisplayOverlay_v0.0.1-win64`** をダウンロードして解凍
+2. 下部の **Artifacts** から **`NGSKeyDisplayOverlay_v0.0.2-win64`** をダウンロードして解凍
 
 ### 入手方法 B: 手元の Windows PC で自分で EXE をビルドする
 
-リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、テスト実行から `dist\NGSKeyDisplayOverlay_v0.0.1.exe` の生成まで自動完了します。
+リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、テスト実行から `dist\NGSKeyDisplayOverlay_v0.0.2.exe` の生成まで自動完了します。
 
 ---
 
@@ -110,7 +112,10 @@ Windows タスクトレイ（右下）の **`K`** アイコンからも同様に
 - `WASD` を 8 方向矢印で表示 ON/OFF
 - 移動のみの変化も履歴に記録 ON/OFF
 - 新しい入力を上側 / 下側に表示
-- 現在押下中バー・フレーム数表示 ON/OFF
+- 現在押下中バー・継続フレーム数/時間表示 ON/OFF
+- **基準 FPS / 時間表示**（`30 / 60 / 120 / 144 / 160 fps`・秒数表示・ミリ秒表示）
+- **グラフィカルアニメーション** ON/OFF
+- **起動時間（プレイ時間）を下部に表示** ON/OFF
 - プリセットの切替 / 編集 / フォルダを開く / 再読み込み
 - 背景パネルの透過度（完全透過 / うっすら暗背景 / 濃い暗背景）
 - 履歴クリア / 終了

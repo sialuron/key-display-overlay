@@ -101,9 +101,34 @@ class HistoryEntry:
         end = self.ended_at if self.ended_at is not None else now
         return max(0.0, end - self.started_at)
 
-    def duration_frames(self, now: float, fps: int = 60, max_frames: int = 999) -> int:
+    def duration_frames(self, now: float, fps: int = 60, max_frames: int = 9999) -> int:
         """継続時間を指定 FPS（既定 60fps）のフレーム数に変換する（最小 1f）。"""
         if self.is_instant_only:
             return 1
         frames = int(self.duration_seconds(now) * fps) + 1
         return max(1, min(frames, max_frames))
+
+    def format_duration(
+        self,
+        now: float,
+        *,
+        mode: str = "frames",
+        fps: int = 60,
+    ) -> str:
+        """設定された表示形式（frames / seconds / milliseconds）で継続時間を整形する。"""
+        if mode == "seconds":
+            sec = 0.0 if self.is_instant_only else min(99.99, self.duration_seconds(now))
+            return f"{sec:.2f}s"
+        if mode == "milliseconds":
+            ms = 0 if self.is_instant_only else min(99999, int(round(self.duration_seconds(now) * 1000)))
+            return f"{ms}ms"
+        frames = self.duration_frames(now, fps=fps, max_frames=9999)
+        return f"{frames:>3}f"
+
+
+def format_elapsed_hms(elapsed_seconds: float) -> str:
+    """経過秒数を `HH:MM:SS` 形式へ整形する（負数は 00:00:00 に丸める）。"""
+    total = max(0, int(elapsed_seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"

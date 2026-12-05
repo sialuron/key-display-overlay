@@ -99,6 +99,38 @@ class TestConfigAndUtils(unittest.TestCase):
             )
         self.assertEqual(len(engine.entries), cfg.max_rows)
 
+        # 下部プレイ時間フッター表示時は余白分だけ表示可能行数が調整されること
+        rows_without_footer = compute_max_rows_for_height(400, row_height=24, show_footer=False)
+        rows_with_footer = compute_max_rows_for_height(400, row_height=24, show_footer=True)
+        self.assertLessEqual(rows_with_footer, rows_without_footer)
+
+    def test_v002_fps_animation_and_session_timer_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "v002_config.json"
+            cfg = OverlayConfig(
+                fps_base=144,
+                duration_display_mode="milliseconds",
+                enable_animations=False,
+                show_session_timer=False,
+            )
+            cfg.save(cfg_path)
+            loaded = OverlayConfig.load(cfg_path)
+            self.assertEqual(loaded.fps_base, 144)
+            self.assertEqual(loaded.duration_display_mode, "milliseconds")
+            self.assertFalse(loaded.enable_animations)
+            self.assertFalse(loaded.show_session_timer)
+
+        # 不正な duration_display_mode や FPS 範囲外は安全にクランプされる
+        bad = OverlayConfig(fps_base=9999, duration_display_mode="unknown")
+        bad.clamp()
+        self.assertEqual(bad.fps_base, 240)
+        self.assertEqual(bad.duration_display_mode, "frames")
+
+        low = OverlayConfig(fps_base=1, duration_display_mode="seconds")
+        low.clamp()
+        self.assertEqual(low.fps_base, 30)
+        self.assertEqual(low.duration_display_mode, "seconds")
+
     def test_broken_config_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "broken.json"

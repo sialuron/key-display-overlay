@@ -14,6 +14,9 @@ DEFAULT_CONFIG_PATH = get_default_config_path()
 
 FONT_SIZE_MIN = 9
 FONT_SIZE_MAX = 28
+SUPPORTED_FPS_OPTIONS = (30, 60, 120, 144, 160)
+DURATION_DISPLAY_MODES = ("frames", "seconds", "milliseconds")
+FOOTER_RESERVED_HEIGHT = 24
 
 
 def compute_row_height_for_font(font_size: int) -> int:
@@ -27,10 +30,12 @@ def compute_max_rows_for_height(
     row_height: int,
     *,
     header_height: int = 28,
+    show_footer: bool = True,
 ) -> int:
     """ウィンドウの縦幅と行の高さから表示・保持すべき最大ログ行数を計算する。"""
-    # ロック時の上余白 (8) + ヘッダー/NOW バー (28) + 隙間 (6) + 下余白 (8)
-    reserved_h = 8 + header_height + 6 + 8
+    # ロック時の上余白 (8) + ヘッダー/NOW バー (28) + 隙間 (6) + 下余白 (8) + フッター領域
+    footer_h = FOOTER_RESERVED_HEIGHT if show_footer else 0
+    reserved_h = 8 + header_height + 6 + 8 + footer_h
     available_h = max(0, int(window_height) - reserved_h)
     safe_row_h = max(18, int(row_height))
     return max(4, min(120, available_h // safe_row_h))
@@ -52,8 +57,11 @@ class OverlayConfig:
     wasd_as_direction: bool = True  # True: WASD を 8 方向矢印として表示
     show_direction_only_changes: bool = True  # 方向キーだけの変化も新しい行に記録
     show_current_pressed_bar: bool = True  # 上部に「現在押下中」バーを表示
-    show_frame_count: bool = True  # 左側に 60fps フレーム数を表示
-    fps_base: int = 60
+    show_frame_count: bool = True  # 左側に継続時間（フレーム数 / 秒 / ms）を表示
+    fps_base: int = 60  # 30 / 60 / 120 / 144 / 160 等
+    duration_display_mode: str = "frames"  # "frames" | "seconds" | "milliseconds"
+    enable_animations: bool = True  # True: グラフィカル演出＆スライドアニメーション ON
+    show_session_timer: bool = True  # True: 画面下部に起動時間（プレイ時間）を表示
     merge_window_ms: int = 40  # 同時押しとして 1 行にまとめる許容時間 (ms)
 
     # プリセット（特定キー → アクションキーワードをログ右端に表示）
@@ -110,6 +118,8 @@ class OverlayConfig:
         self.row_height = max(22, min(60, int(self.row_height)))
         self.max_rows = max(4, min(120, int(self.max_rows)))
         self.fps_base = max(30, min(240, int(self.fps_base)))
+        if self.duration_display_mode not in DURATION_DISPLAY_MODES:
+            self.duration_display_mode = "frames"
         self.merge_window_ms = max(0, min(200, int(self.merge_window_ms)))
         self.opacity = max(0.2, min(1.0, float(self.opacity)))
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))
@@ -118,7 +128,11 @@ class OverlayConfig:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""
         self.clamp()
         self.row_height = compute_row_height_for_font(self.font_size)
-        self.max_rows = compute_max_rows_for_height(self.height, self.row_height)
+        self.max_rows = compute_max_rows_for_height(
+            self.height,
+            self.row_height,
+            show_footer=self.show_session_timer,
+        )
 
     def resolve_label(self, code: str, default_label: str) -> str:
         """カスタム別名が設定されていればそれを返す。"""
