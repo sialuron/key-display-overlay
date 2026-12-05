@@ -238,9 +238,13 @@ _SPECIAL_VK_MAP: dict[int, tuple[str, str, KeyCategory]] = {
     0xDD: ("KEY_OEM_6", "]", KeyCategory.ACTION),
     0xDE: ("KEY_OEM_7", "^", KeyCategory.ACTION),
     0xE2: ("KEY_OEM_102", "\\_", KeyCategory.ACTION),
-    0xF3: ("KEY_ZENKAKU", "半/全", KeyCategory.ACTION),
-    0xF4: ("KEY_HANKAKU", "半/全", KeyCategory.ACTION),
+    0xF3: ("KEY_HANKAKU_ZENKAKU", "半/全", KeyCategory.ACTION),
+    0xF4: ("KEY_HANKAKU_ZENKAKU", "半/全", KeyCategory.ACTION),
 }
+
+# JIS キーボードの「半角/全角」は OS/IME 仕様で 0xF3/0xF4 がトグル入れ替わりしたり
+# BREAK（離上）自体が送られない環境があるため、押下時に即座に解放する瞬間入力として扱う
+_INSTANT_TOGGLE_VKEYS = frozenset({0xF3, 0xF4})
 
 _WASD_VK_CODES = {ord("W"), ord("A"), ord("S"), ord("D")}
 
@@ -336,17 +340,43 @@ def parse_raw_input_buffer(
         if info is None:
             return []
         code, label, category = info
-        action = InputAction.RELEASE if (kb.Flags & RI_KEY_BREAK) else InputAction.PRESS
-        events.append(
-            InputEvent(
-                device_type=DeviceType.KEYBOARD,
-                code=code,
-                label=label,
-                action=action,
-                category=category,
-                timestamp=timestamp,
+        is_break = bool(kb.Flags & RI_KEY_BREAK)
+
+        if kb.VKey in _INSTANT_TOGGLE_VKEYS:
+            if is_break:
+                return []
+            events.append(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code=code,
+                    label=label,
+                    action=InputAction.PRESS,
+                    category=category,
+                    timestamp=timestamp,
+                )
             )
-        )
+            events.append(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code=code,
+                    label=label,
+                    action=InputAction.RELEASE,
+                    category=category,
+                    timestamp=timestamp,
+                )
+            )
+        else:
+            action = InputAction.RELEASE if is_break else InputAction.PRESS
+            events.append(
+                InputEvent(
+                    device_type=DeviceType.KEYBOARD,
+                    code=code,
+                    label=label,
+                    action=action,
+                    category=category,
+                    timestamp=timestamp,
+                )
+            )
     elif header.dwType == RIM_TYPEMOUSE:
         mouse_size = ctypes.sizeof(RAWMOUSE)
         if len(raw_bytes) < header_size + mouse_size:

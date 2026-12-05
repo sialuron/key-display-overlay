@@ -123,6 +123,39 @@ class TestWinRawInputParsing(unittest.TestCase):
         self.assertEqual(wheel_up[0].code, "MOUSE_WHEEL_UP")
         self.assertEqual(wheel_up[0].value, 1.0)
 
+    def test_parse_hankaku_zenkaku_does_not_stick(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+
+        engine = KeyHistoryEngine(OverlayConfig())
+        raw = RAWINPUT()
+        raw.header.dwType = RIM_TYPEKEYBOARD
+        raw.header.dwSize = ctypes.sizeof(RAWINPUT)
+
+        # 0xF3 (全角) の MAKE のみ届き、BREAK が届かない or 0xF4 で BREAK が届くケース
+        raw.data.keyboard.VKey = 0xF3
+        raw.data.keyboard.Flags = 0
+        evs_press = parse_raw_input_buffer(bytes(raw), timestamp=30.0)
+        self.assertEqual(
+            [(e.code, e.label, e.action) for e in evs_press],
+            [
+                ("KEY_HANKAKU_ZENKAKU", "半/全", InputAction.PRESS),
+                ("KEY_HANKAKU_ZENKAKU", "半/全", InputAction.RELEASE),
+            ],
+        )
+        for ev in evs_press:
+            engine.process_event(ev)
+
+        # 押しっぱなしにならず、履歴は確定済み・NOW バーは空になること
+        self.assertEqual(engine.get_pressed_badges(), [])
+        self.assertEqual(len(engine.entries), 1)
+        self.assertEqual(engine.entries[0].ended_at, 30.0)
+
+        # 遅れて 0xF4 の BREAK が来ても無視されること
+        raw.data.keyboard.VKey = 0xF4
+        raw.data.keyboard.Flags = RI_KEY_BREAK
+        self.assertEqual(parse_raw_input_buffer(bytes(raw), timestamp=30.1), [])
+
 
 if __name__ == "__main__":
     unittest.main()
