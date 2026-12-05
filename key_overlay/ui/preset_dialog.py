@@ -31,6 +31,7 @@ from ..presets import (
     normalize_key_token,
     sanitize_preset_id,
 )
+from .key_capture import KeyCaptureDialog
 
 _FIXED_COL_COUNT = 4  # 0:キー, 1:表KW, 2:裏KW, 3:裏切替
 
@@ -195,7 +196,7 @@ class PresetEditorDialog(QDialog):
 
         # ヒント
         hint = QLabel(
-            "キー表記例: LMB / RMB / MMB / MB4 / MB5 / Wheel↑ / Shift / R / 1〜6 / 同時押し: Shift+LMB\n"
+            "※「キー / 同時押し」欄をダブルクリック（または下の「⌨ キーを押して入力」）すると、実際にキー・マウス・同時押し長押しで登録できます。\n"
             "※「→武器名」にチェックを入れたキーを押すと、その武器タブへ切り替わりログ表示も切り替わります（タブのダブルクリックでも武器名変更可）。"
         )
         hint.setWordWrap(True)
@@ -207,11 +208,15 @@ class PresetEditorDialog(QDialog):
         self._weapon_tabs.tabBarDoubleClicked.connect(self._on_rename_weapon_tab_at)
         root.addWidget(self._weapon_tabs, 1)
 
-        # 行追加・削除ボタン（現在選択中の武器タブに対して操作）
+        # 行追加・キーキャプチャ・削除ボタン（現在選択中の武器タブに対して操作）
         row_ops = QHBoxLayout()
         btn_add_row = QPushButton("＋ 行を追加")
         btn_add_row.clicked.connect(self._on_add_row)
         row_ops.addWidget(btn_add_row)
+
+        btn_capture_key = QPushButton("⌨ キーを押して入力")
+        btn_capture_key.clicked.connect(self._on_capture_key_for_selected_row)
+        row_ops.addWidget(btn_capture_key)
 
         btn_remove_row = QPushButton("選択行を削除")
         btn_remove_row.clicked.connect(self._on_remove_row)
@@ -231,6 +236,13 @@ class PresetEditorDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         bottom.addWidget(btn_cancel)
         root.addLayout(bottom)
+
+    @staticmethod
+    def _create_key_cell_item(text: str) -> QTableWidgetItem:
+        item = QTableWidgetItem(text)
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        item.setToolTip("ダブルクリックでキー・マウス・同時押しを直接入力できます")
+        return item
 
     @staticmethod
     def _create_checkbox_item(*, checked: bool, tooltip: str) -> QTableWidgetItem:
@@ -253,8 +265,34 @@ class PresetEditorDialog(QDialog):
         table = QTableWidget(0, col_count)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.itemChanged.connect(lambda item, t=table: self._on_table_item_changed(t, item))
+        table.cellDoubleClicked.connect(
+            lambda r, c, t=table: self._on_cell_double_clicked(t, r, c)
+        )
         self._apply_table_headers(table, weapon_names)
         return table
+
+    def _on_cell_double_clicked(self, table: QTableWidget, row: int, col: int) -> None:
+        if col == 0:
+            self._capture_key_for_row(table, row)
+
+    def _on_capture_key_for_selected_row(self) -> None:
+        table = self._current_table()
+        if table is None:
+            return
+        row = table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "行未選択", "キーを設定する行を選択してください。")
+            return
+        self._capture_key_for_row(table, row)
+
+    def _capture_key_for_row(self, table: QTableWidget, row: int) -> bool:
+        item = table.item(row, 0)
+        initial = item.text() if item else ""
+        dlg = KeyCaptureDialog(initial_value=initial, parent=self)
+        if dlg.exec() and dlg.captured_key:
+            table.setItem(row, 0, self._create_key_cell_item(dlg.captured_key))
+            return True
+        return False
 
     def _apply_table_headers(self, table: QTableWidget, weapon_names: list[str]) -> None:
         headers = ["キー / 同時押し", "表キーワード", "裏パレットキーワード", "裏切替"]
@@ -384,7 +422,7 @@ class PresetEditorDialog(QDialog):
         try:
             table.setRowCount(len(all_rows))
             for r, (key_expr, front_kw, back_kw) in enumerate(all_rows):
-                table.setItem(r, 0, QTableWidgetItem(key_expr))
+                table.setItem(r, 0, self._create_key_cell_item(key_expr))
                 table.setItem(r, 1, QTableWidgetItem(front_kw))
                 table.setItem(r, 2, QTableWidgetItem(back_kw))
 
@@ -537,7 +575,9 @@ class PresetEditorDialog(QDialog):
         try:
             dst_table.setRowCount(row_count)
             for r in range(row_count):
-                for c in range(3):
+                src_key = src_table.item(r, 0)
+                dst_table.setItem(r, 0, self._create_key_cell_item(src_key.text() if src_key else ""))
+                for c in (1, 2):
                     src_item = src_table.item(r, c)
                     dst_table.setItem(r, c, QTableWidgetItem(src_item.text() if src_item else ""))
 
@@ -790,7 +830,7 @@ class PresetEditorDialog(QDialog):
         self._updating_checks = True
         try:
             table.insertRow(row)
-            table.setItem(row, 0, QTableWidgetItem(""))
+            table.setItem(row, 0, self._create_key_cell_item(""))
             table.setItem(row, 1, QTableWidgetItem(""))
             table.setItem(row, 2, QTableWidgetItem(""))
             table.setItem(
@@ -813,7 +853,10 @@ class PresetEditorDialog(QDialog):
         finally:
             self._updating_checks = False
         table.setCurrentCell(row, 0)
-        table.editItem(table.item(row, 0))
+        if self._capture_key_for_row(table, row):
+            # キー設定が終わったらすぐ表キーワードを入力できるよう隣セルへ移動
+            table.setCurrentCell(row, 1)
+            table.editItem(table.item(row, 1))
 
     def _on_remove_row(self) -> None:
         table = self._current_table()
