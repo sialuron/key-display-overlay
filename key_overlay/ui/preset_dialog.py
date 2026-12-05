@@ -29,6 +29,7 @@ from ..presets import (
     PresetManager,
     WeaponPalette,
     normalize_key_token,
+    normalize_switch_expr,
     sanitize_preset_id,
 )
 from .key_capture import KeyCaptureDialog
@@ -321,23 +322,48 @@ class PresetEditorDialog(QDialog):
         self._btn_rename_weapon.setEnabled(count >= 1)
 
     def _on_table_item_changed(self, table: QTableWidget, item: QTableWidgetItem) -> None:
-        """同一行内で複数の武器切替チェックボックスが同時 ON にならないよう排他制御する。"""
+        """同一行内の武器切替チェックを排他制御し、他タブの同一キー行とも同期する。"""
         if self._updating_checks:
             return
         col = item.column()
         if col < _FIXED_COL_COUNT:
             return
-        if item.checkState() != Qt.CheckState.Checked:
-            return
+        is_checked = item.checkState() == Qt.CheckState.Checked
+        row = item.row()
+        key_item = table.item(row, 0)
+        norm_expr = normalize_switch_expr(key_item.text()) if key_item else ""
+
         self._updating_checks = True
         try:
-            row = item.row()
-            for other_col in range(_FIXED_COL_COUNT, table.columnCount()):
-                if other_col == col:
-                    continue
-                other_item = table.item(row, other_col)
-                if other_item is not None and other_item.checkState() == Qt.CheckState.Checked:
-                    other_item.setCheckState(Qt.CheckState.Unchecked)
+            # 同一行内の他武器列を排他 OFF
+            if is_checked:
+                for other_col in range(_FIXED_COL_COUNT, table.columnCount()):
+                    if other_col == col:
+                        continue
+                    other_item = table.item(row, other_col)
+                    if other_item is not None and other_item.checkState() == Qt.CheckState.Checked:
+                        other_item.setCheckState(Qt.CheckState.Unchecked)
+
+            # 他タブに同じキーの行があればチェック状態を同期して保存時の矛盾を防ぐ
+            if norm_expr:
+                for tab_idx in range(self._weapon_tabs.count()):
+                    other_table = self._weapon_tabs.widget(tab_idx)
+                    if not isinstance(other_table, QTableWidget) or other_table is table:
+                        continue
+                    for r in range(other_table.rowCount()):
+                        ok_item = other_table.item(r, 0)
+                        if not ok_item or normalize_switch_expr(ok_item.text()) != norm_expr:
+                            continue
+                        for c in range(_FIXED_COL_COUNT, other_table.columnCount()):
+                            cell = other_table.item(r, c)
+                            if cell is None:
+                                continue
+                            if c == col:
+                                cell.setCheckState(
+                                    Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked
+                                )
+                            elif is_checked and cell.checkState() == Qt.CheckState.Checked:
+                                cell.setCheckState(Qt.CheckState.Unchecked)
         finally:
             self._updating_checks = False
 
@@ -378,7 +404,8 @@ class PresetEditorDialog(QDialog):
         *,
         weapon_names: list[str],
         back_switch_norm: set[str],
-        weapon_switch_map: dict[str, int],
+        weapon_switch_expr_map: dict[str, int],
+        all_weapon_switch_raw: list[str],
         include_weapon_switch_rows: bool,
     ) -> None:
         """1 つの武器タブ用テーブルにキー行・表裏KW・チェックボックスを展開する。"""
@@ -394,28 +421,30 @@ class PresetEditorDialog(QDialog):
             else:
                 single_rows[nk] = (k, "", v)
 
-        # この武器自身への切替キー（および裏切替キー）がテーブルに無ければ行として表示
-        for k in weapon.switch_keys:
-            nk = normalize_key_token(k)
-            if nk and nk not in single_rows:
-                single_rows[nk] = (k, "", "")
-
-        if include_weapon_switch_rows:
-            for norm_k, _target_idx in weapon_switch_map.items():
-                if norm_k not in single_rows:
-                    single_rows[norm_k] = (norm_k, "", "")
-
         combo_rows: dict[str, tuple[str, str, str]] = {}
         for k, v in weapon.combos.items():
-            ck = k.strip().upper()
+            ck = normalize_switch_expr(k) or k.strip().upper()
             combo_rows[ck] = (k, v, "")
         for k, v in weapon.back_combos.items():
-            ck = k.strip().upper()
+            ck = normalize_switch_expr(k) or k.strip().upper()
             if ck in combo_rows:
                 raw_k, front_v, _ = combo_rows[ck]
                 combo_rows[ck] = (raw_k, front_v, v)
             else:
                 combo_rows[ck] = (k, "", v)
+
+        # 武器切替キー（単体・同時押し両方）がテーブルに無ければ行として展開
+        switch_sources = list(all_weapon_switch_raw) if include_weapon_switch_rows else list(weapon.switch_keys)
+        for k in switch_sources:
+            norm_expr = normalize_switch_expr(k)
+            if not norm_expr:
+                continue
+            if "+" in k:
+                if norm_expr not in combo_rows:
+                    combo_rows[norm_expr] = (k, "", "")
+            else:
+                if norm_expr not in single_rows:
+                    single_rows[norm_expr] = (k, "", "")
 
         all_rows = list(single_rows.values()) + list(combo_rows.values())
         self._updating_checks = True
@@ -438,7 +467,8 @@ class PresetEditorDialog(QDialog):
                     ),
                 )
 
-                target_weapon_idx = weapon_switch_map.get(norm_k, -1) if norm_k else -1
+                norm_expr = normalize_switch_expr(key_expr)
+                target_weapon_idx = weapon_switch_expr_map.get(norm_expr, -1) if norm_expr else -1
                 for w_idx, w_name in enumerate(weapon_names):
                     table.setItem(
                         r,
@@ -466,7 +496,10 @@ class PresetEditorDialog(QDialog):
         weapons = preset.weapons[:MAX_WEAPONS] or [WeaponPalette(name="武器1")]
         weapon_names = [w.name for w in weapons]
         back_switch_norm = preset.normalized_switch_codes
-        weapon_switch_map = preset.normalized_weapon_switch_map
+        weapon_switch_expr_map = preset.normalized_weapon_switch_expr_map
+        all_weapon_switch_raw: list[str] = []
+        for w in weapons:
+            all_weapon_switch_raw.extend(w.switch_keys)
 
         self._weapon_tabs.clear()
         for w_idx, weapon in enumerate(weapons):
@@ -476,8 +509,9 @@ class PresetEditorDialog(QDialog):
                 weapon,
                 weapon_names=weapon_names,
                 back_switch_norm=back_switch_norm,
-                weapon_switch_map=weapon_switch_map,
-                include_weapon_switch_rows=(w_idx == 0),
+                weapon_switch_expr_map=weapon_switch_expr_map,
+                all_weapon_switch_raw=all_weapon_switch_raw,
+                include_weapon_switch_rows=True,
             )
             self._weapon_tabs.addTab(table, weapon.name)
 
@@ -555,7 +589,8 @@ class PresetEditorDialog(QDialog):
                 starter,
                 weapon_names=weapon_names,
                 back_switch_norm=set(),
-                weapon_switch_map={},
+                weapon_switch_expr_map={},
+                all_weapon_switch_raw=[],
                 include_weapon_switch_rows=False,
             )
 
@@ -707,17 +742,19 @@ class PresetEditorDialog(QDialog):
                         if is_back_sw and norm and norm not in seen_back_switch_norm:
                             back_switch_keys.append(key_expr)
                             seen_back_switch_norm.add(norm)
-                        # 可変の武器切替チェックボックス列を収集
+
+                    # 可変の武器切替チェックボックス列を収集（単体キー・同時押しコンボ両対応）
+                    norm_expr = normalize_switch_expr(key_expr)
+                    if norm_expr:
                         for w_col in range(weapon_count):
                             w_item = table.item(r, _FIXED_COL_COUNT + w_col)
                             if (
                                 w_item is not None
                                 and w_item.checkState() == Qt.CheckState.Checked
-                                and norm
-                                and norm not in seen_weapon_switch_norm[w_col]
+                                and norm_expr not in seen_weapon_switch_norm[w_col]
                             ):
                                 weapon_switch_lists[w_col].append(key_expr)
-                                seen_weapon_switch_norm[w_col].add(norm)
+                                seen_weapon_switch_norm[w_col].add(norm_expr)
 
             weapons.append(
                 WeaponPalette(

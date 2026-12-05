@@ -724,10 +724,11 @@ class KeyOverlayWindow(QWidget):
             self.engine.set_weapon_palette_config(
                 len(self._active_preset.weapons),
                 self._active_preset.normalized_weapon_switch_map,
+                self._active_preset.normalized_weapon_switch_combos,
             )
         else:
             self.engine.set_back_palette_config(set())
-            self.engine.set_weapon_palette_config(1, {})
+            self.engine.set_weapon_palette_config(1, {}, [])
 
     def _select_preset(self, preset_id: str) -> None:
         self.config.active_preset = preset_id

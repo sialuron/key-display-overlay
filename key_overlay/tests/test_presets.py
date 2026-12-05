@@ -297,6 +297,49 @@ class TestPresets(unittest.TestCase):
             "ソード通常",
         )
 
+    def test_combo_weapon_switch_keys_persist_and_switch(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+        from key_overlay.models import DeviceType, InputAction, InputEvent
+        from key_overlay.presets import WeaponPalette, normalize_switch_expr
+
+        preset = ActionPreset(
+            preset_id="combo_weapon_switch",
+            name="同時押し武器切替テスト",
+            weapons=[
+                WeaponPalette(name="ソード", bindings={"LMB": "ソード通常"}, switch_keys=["Shift+1"]),
+                WeaponPalette(name="ライフル", bindings={"LMB": "ライフル通常"}, switch_keys=["Shift+2"]),
+            ],
+        )
+
+        # 保存・再読み込み後も同時押し武器切替が保持され、expr_map に反映されること
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = PresetManager(Path(tmp))
+            mgr.save_preset(preset)
+            mgr.reload()
+            loaded = mgr.get("combo_weapon_switch")
+            assert loaded is not None
+            expr_map = loaded.normalized_weapon_switch_expr_map
+            self.assertEqual(expr_map.get(normalize_switch_expr("Shift+1")), 0)
+            self.assertEqual(expr_map.get(normalize_switch_expr("Shift+2")), 1)
+
+        engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=40))
+        engine.set_weapon_palette_config(
+            len(preset.weapons),
+            preset.normalized_weapon_switch_map,
+            preset.normalized_weapon_switch_combos,
+        )
+        self.assertEqual(engine.active_weapon_index, 0)
+
+        # Shift を押しながら 2 を押すと武器2（ライフル）へ切り替わる
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_LSHIFT", "Shift", InputAction.PRESS, KeyCategory.MODIFIER, 1.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.PRESS, KeyCategory.ACTION, 1.05)
+        )
+        self.assertEqual(engine.active_weapon_index, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

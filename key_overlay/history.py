@@ -44,6 +44,7 @@ class KeyHistoryEngine:
         self._weapon_count: int = 1
         self._active_weapon_index: int = 0
         self._weapon_switch_map: dict[str, int] = {}
+        self._weapon_switch_combos: list[tuple[frozenset[str], int]] = []
 
     @property
     def entries(self) -> list[HistoryEntry]:
@@ -68,14 +69,22 @@ class KeyHistoryEngine:
         self,
         weapon_count: int,
         switch_map: dict[str, int],
+        switch_combos: list[tuple[frozenset[str], int]] | None = None,
     ) -> None:
-        """武器タブ数と、武器切替キー（正規化コード → 武器インデックス）を設定する。"""
+        """武器タブ数と、武器切替キー（単体マップ・同時押しコンボ一覧）を設定する。"""
         self._weapon_count = max(1, int(weapon_count))
         self._weapon_switch_map = {
             normalize_key_token(code): int(idx)
             for code, idx in switch_map.items()
             if normalize_key_token(code) and 0 <= int(idx) < self._weapon_count
         }
+        self._weapon_switch_combos = []
+        if switch_combos:
+            for cset, idx in switch_combos:
+                norm_set = frozenset(normalize_key_token(c) for c in cset if normalize_key_token(c))
+                if len(norm_set) >= 2 and 0 <= int(idx) < self._weapon_count:
+                    self._weapon_switch_combos.append((norm_set, int(idx)))
+            self._weapon_switch_combos.sort(key=lambda item: len(item[0]), reverse=True)
         if self._active_weapon_index >= self._weapon_count:
             self._active_weapon_index = 0
 
@@ -183,9 +192,17 @@ class KeyHistoryEngine:
         if is_switch_key and self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
             self._back_palette_toggled = not self._back_palette_toggled
 
-        is_weapon_switch = norm_code in self._weapon_switch_map
-        if is_weapon_switch:
+        is_weapon_switch = False
+        if self._weapon_switch_combos:
+            pressed_norm = {normalize_key_token(c) for c in self._pressed}
+            for cset, target_idx in self._weapon_switch_combos:
+                if norm_code in cset and cset.issubset(pressed_norm):
+                    self._active_weapon_index = target_idx
+                    is_weapon_switch = True
+                    break
+        if not is_weapon_switch and norm_code in self._weapon_switch_map:
             self._active_weapon_index = self._weapon_switch_map[norm_code]
+            is_weapon_switch = True
 
         if self.config.wasd_as_direction and event.code in WASD_CODES:
             return self._handle_wasd_change(event.timestamp, is_press=True)

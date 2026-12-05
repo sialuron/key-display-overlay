@@ -106,6 +106,17 @@ def normalize_combo_key(combo_expr: str) -> frozenset[str]:
     return frozenset(p for p in parts if p)
 
 
+def normalize_switch_expr(expr: str) -> str:
+    """単体キーまたは同時押しキー表現を比較用の正規化キー文字列へ変換する。"""
+    cleaned = expr.strip()
+    if not cleaned:
+        return ""
+    if "+" in cleaned:
+        tokens = sorted(normalize_combo_key(cleaned))
+        return "+".join(tokens) if tokens else ""
+    return normalize_key_token(cleaned)
+
+
 def sanitize_preset_id(name: str) -> str:
     """ファイル名として安全なプリセット ID を生成する。"""
     base = re.sub(r"[^a-zA-Z0-9_\-]+", "_", name.strip()).strip("_").lower()
@@ -132,6 +143,7 @@ class WeaponPalette:
         default_factory=list, init=False, repr=False
     )
     _norm_switch_keys: set[str] = field(default_factory=set, init=False, repr=False)
+    _norm_switch_combos: list[frozenset[str]] = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.name = str(self.name or "").strip() or "武器"
@@ -142,9 +154,17 @@ class WeaponPalette:
         self._norm_back_bindings = ActionPreset._build_binding_index(self.back_bindings)
         self._norm_combos = ActionPreset._build_combo_index(self.combos)
         self._norm_back_combos = ActionPreset._build_combo_index(self.back_combos)
-        self._norm_switch_keys = {
-            normalize_key_token(k) for k in self.switch_keys if normalize_key_token(k)
-        }
+        self._norm_switch_keys = set()
+        self._norm_switch_combos = []
+        for raw_k in self.switch_keys:
+            if "+" in raw_k:
+                cset = normalize_combo_key(raw_k)
+                if len(cset) >= 2 and cset not in self._norm_switch_combos:
+                    self._norm_switch_combos.append(cset)
+            else:
+                nk = normalize_key_token(raw_k)
+                if nk:
+                    self._norm_switch_keys.add(nk)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -197,6 +217,9 @@ class ActionPreset:
     # 検索高速化用の正規化インデックス（保存時は出力しない）
     _norm_switch_keys: set[str] = field(default_factory=set, init=False, repr=False)
     _norm_weapon_switch_map: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _norm_weapon_switch_combos: list[tuple[frozenset[str], int]] = field(
+        default_factory=list, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.back_palette_mode not in VALID_BACK_PALETTE_MODES:
@@ -222,8 +245,21 @@ class ActionPreset:
 
     @property
     def normalized_weapon_switch_map(self) -> dict[str, int]:
-        """武器切替キー（正規化コード）→ 切替先武器タブ番号 (0..5) の対応辞書を返す。"""
+        """単体キーの武器切替（正規化コード）→ 切替先武器タブ番号 (0..5) の対応辞書を返す。"""
         return dict(self._norm_weapon_switch_map)
+
+    @property
+    def normalized_weapon_switch_combos(self) -> list[tuple[frozenset[str], int]]:
+        """同時押しコンボの武器切替（正規化コード集合, 切替先武器タブ番号）一覧を返す。"""
+        return list(self._norm_weapon_switch_combos)
+
+    @property
+    def normalized_weapon_switch_expr_map(self) -> dict[str, int]:
+        """単体・同時押し両対応の正規化表現文字列 → 切替先武器タブ番号の辞書を返す。"""
+        expr_map: dict[str, int] = dict(self._norm_weapon_switch_map)
+        for cset, idx in self._norm_weapon_switch_combos:
+            expr_map["+".join(sorted(cset))] = idx
+        return expr_map
 
     def get_weapon(self, weapon_index: int = 0) -> WeaponPalette:
         """指定インデックスの武器パレットを安全に返す（範囲外は先頭へ丸める）。"""
@@ -263,10 +299,14 @@ class ActionPreset:
             self.weapons = self.weapons[:MAX_WEAPONS]
 
         self._norm_weapon_switch_map = {}
+        self._norm_weapon_switch_combos = []
         for idx, weapon in enumerate(self.weapons):
             weapon.rebuild_index()
             for norm_k in weapon._norm_switch_keys:
                 self._norm_weapon_switch_map[norm_k] = idx
+            for cset in weapon._norm_switch_combos:
+                self._norm_weapon_switch_combos.append((cset, idx))
+        self._norm_weapon_switch_combos.sort(key=lambda item: len(item[0]), reverse=True)
 
         # 後方互換性のため先頭武器の定義をトップレベル属性にも同期
         first = self.weapons[0]
@@ -374,6 +414,14 @@ class ActionPreset:
                     if is_back_table:
                         used_back_definition = True
                     consumed_tokens.update(combo_tokens)
+
+        # 同時押し武器切替コンボに明示キーワードが無い場合は自動で「武器切替: 武器名」を表示
+        for combo_tokens, target_idx in self._norm_weapon_switch_combos:
+            if combo_tokens.issubset(token_set) and not (combo_tokens & consumed_tokens):
+                auto_kw = f"武器切替: {self.get_weapon_name(target_idx)}"
+                if auto_kw not in matched_keywords:
+                    matched_keywords.append(auto_kw)
+                consumed_tokens.update(combo_tokens)
 
         # 2. 残りの単体キーを解決（裏パレット時は back_bindings -> bindings にフォールバック）
         for badge, norm_code in zip(effective_badges, tokens):
