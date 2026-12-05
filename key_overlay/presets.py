@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import re
 from typing import Iterable
@@ -386,14 +387,14 @@ class PresetManager:
         return self._presets.get(preset_id)
 
     def save_preset(self, preset: ActionPreset) -> Path:
-        """プリセットを JSON ファイルとして保存し、メモリ上のキャッシュも更新する。"""
+        """プリセットを JSON ファイルとして安全（アトミック）に保存し、メモリ上のキャッシュも更新する。"""
         preset.rebuild_index()
         self.presets_dir.mkdir(parents=True, exist_ok=True)
         path = self.presets_dir / f"{preset.preset_id}.json"
-        path.write_text(
-            json.dumps(preset.to_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(preset.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, path)
         self._presets[preset.preset_id] = preset
         return path
 

@@ -47,7 +47,7 @@ def build_poll_vkey_table(
         candidate_vks.extend(range(0x30, 0x3A))  # 0-9
         candidate_vks.extend(range(0x41, 0x5B))  # A-Z
         candidate_vks.extend(range(0x60, 0x6A))  # Num0-Num9
-        candidate_vks.extend(range(0x70, 0x7C))  # F1-F12
+        candidate_vks.extend(range(0x70, 0x88))  # F1-F24
         candidate_vks.extend(_SPECIAL_VK_MAP.keys())
 
         for vk in candidate_vks:

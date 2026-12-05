@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -48,9 +49,13 @@ from ..presets import ActionPreset, PresetManager
 from ..win32_window import (
     apply_floating_button_style,
     apply_overlay_window_style,
+    extract_exe_basename,
+    get_foreground_executable_path,
+    is_target_exe_active,
     keep_window_topmost,
 )
 from .preset_dialog import PresetEditorDialog
+from .streamer_dialog import StreamerModeDialog
 
 # カテゴリ別カラーパレット: (通常背景, 押下中背景, 枠線色, 文字色)
 _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
@@ -63,7 +68,10 @@ _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
 }
 
 _RESIZE_HANDLE_SIZE = 18
+_STREAMER_BTN_WIDTH = 72
 _LOCK_BTN_WIDTH = 76
+_FLOATING_INNER_GAP = 4
+_FLOATING_BAR_WIDTH = _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP + _LOCK_BTN_WIDTH
 _LOCK_BTN_HEIGHT = 28
 _LOCK_BTN_GAP = 6
 
@@ -88,7 +96,7 @@ def _create_tray_icon() -> QIcon:
 
 
 class LockToggleOverlayButton(QWidget):
-    """ロック中でも常時クリック可能な独立フローティング切替ボタン。
+    """ロック中でも常時クリック可能な独立フローティング操作バー（配信者モード＋ロック切替）。
 
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
@@ -99,16 +107,28 @@ class LockToggleOverlayButton(QWidget):
         *,
         font_family: str,
         on_toggle: Callable[[], None],
+        on_streamer_mode: Callable[[], None],
         on_context_menu: Callable[[QPoint], None],
     ) -> None:
         super().__init__()
         self._font_family = font_family
         self._on_toggle = on_toggle
+        self._on_streamer_mode = on_streamer_mode
         self._on_context_menu = on_context_menu
         self._locked = True
-        self._hovered = False
+        self._streamer_enabled = False
+        self._streamer_paused = False
+        self._hovered_part: str | None = None
 
-        self.setWindowTitle("NGS Key Display Lock Toggle")
+        self._streamer_rect = QRect(0, 0, _STREAMER_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        self._lock_rect = QRect(
+            _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP,
+            0,
+            _LOCK_BTN_WIDTH,
+            _LOCK_BTN_HEIGHT,
+        )
+
+        self.setWindowTitle("NGS Key Display Floating Controls")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -117,31 +137,65 @@ class LockToggleOverlayButton(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(_LOCK_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        self.setMouseTracking(True)
+        self.setFixedSize(_FLOATING_BAR_WIDTH, _LOCK_BTN_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("左クリック: ロック / 解除切替\n右クリック: 設定メニュー")
+        self.setToolTip(
+            "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
+            "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）"
+        )
+
+    def set_state(
+        self,
+        *,
+        locked: bool,
+        streamer_enabled: bool,
+        streamer_paused: bool,
+    ) -> None:
+        changed = (
+            self._locked != locked
+            or self._streamer_enabled != streamer_enabled
+            or self._streamer_paused != streamer_paused
+        )
+        self._locked = locked
+        self._streamer_enabled = streamer_enabled
+        self._streamer_paused = streamer_paused
+        if changed:
+            self.update()
 
     def set_locked(self, locked: bool) -> None:
-        self._locked = locked
-        self.update()
+        if self._locked != locked:
+            self._locked = locked
+            self.update()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         apply_floating_button_style(int(self.winId()))
 
-    def enterEvent(self, event) -> None:  # noqa: N802
-        super().enterEvent(event)
-        self._hovered = True
-        self.update()
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        part: str | None = None
+        if self._streamer_rect.contains(pos):
+            part = "streamer"
+        elif self._lock_rect.contains(pos):
+            part = "lock"
+        if part != self._hovered_part:
+            self._hovered_part = part
+            self.update()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
-        self._hovered = False
-        self.update()
+        if self._hovered_part is not None:
+            self._hovered_part = None
+            self.update()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
         if event.button() == Qt.MouseButton.LeftButton:
-            self._on_toggle()
+            if self._streamer_rect.contains(pos):
+                self._on_streamer_mode()
+            elif self._lock_rect.contains(pos):
+                self._on_toggle()
         elif event.button() == Qt.MouseButton.RightButton:
             self._on_context_menu(event.globalPosition().toPoint())
 
@@ -149,13 +203,50 @@ class LockToggleOverlayButton(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        font = QFont(self._font_family, 8, QFont.Weight.Bold)
+        painter.setFont(font)
 
-        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        path = QPainterPath()
-        path.addRoundedRect(rect, 6, 6)
+        # 1. 左側: 配信者モードボタン（ロック中でも常時クリック可能）
+        s_rect = QRectF(self._streamer_rect.adjusted(1, 1, -1, -1))
+        s_path = QPainterPath()
+        s_path.addRoundedRect(s_rect, 6, 6)
+        s_hover = self._hovered_part == "streamer"
+        if self._streamer_enabled:
+            if self._streamer_paused:
+                s_bg = QColor(180, 83, 9, 240 if s_hover else 210)
+                s_border = QColor("#FCD34D")
+                s_fg = QColor("#FFFFFF")
+                s_label = "⏸ 待機中"
+            else:
+                s_bg = QColor(5, 150, 105, 240 if s_hover else 210)
+                s_border = QColor("#6EE7B7")
+                s_fg = QColor("#FFFFFF")
+                s_label = "● 配信ON"
+        else:
+            if s_hover:
+                s_bg = QColor(51, 65, 85, 235)
+                s_border = QColor("#38BDF8")
+                s_fg = QColor("#FFFFFF")
+            else:
+                s_bg = QColor(15, 23, 42, 130)
+                s_border = QColor(148, 163, 184, 120)
+                s_fg = QColor(203, 213, 225, 195)
+            s_label = "🎥 配信"
+
+        painter.fillPath(s_path, s_bg)
+        painter.setPen(QPen(s_border, 1.3))
+        painter.drawPath(s_path)
+        painter.setPen(s_fg)
+        painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
+
+        # 2. 右側: ロック / 解除切替ボタン
+        l_rect = QRectF(self._lock_rect.adjusted(1, 1, -1, -1))
+        l_path = QPainterPath()
+        l_path.addRoundedRect(l_rect, 6, 6)
+        l_hover = self._hovered_part == "lock"
 
         if self._locked:
-            if self._hovered:
+            if l_hover:
                 bg = QColor(14, 116, 144, 235)
                 border = QColor("#38BDF8")
                 text_color = QColor("#FFFFFF")
@@ -166,19 +257,16 @@ class LockToggleOverlayButton(QWidget):
                 text_color = QColor(203, 213, 225, 190)
                 label = "🔒 ロック"
         else:
-            bg = QColor(2, 132, 199, 245 if self._hovered else 220)
+            bg = QColor(2, 132, 199, 245 if l_hover else 220)
             border = QColor("#7DD3FC")
             text_color = QColor("#FFFFFF")
             label = "🔒 完了"
 
-        painter.fillPath(path, bg)
+        painter.fillPath(l_path, bg)
         painter.setPen(QPen(border, 1.3))
-        painter.drawPath(path)
-
-        font = QFont(self._font_family, 9, QFont.Weight.Bold)
-        painter.setFont(font)
+        painter.drawPath(l_path)
         painter.setPen(text_color)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+        painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, label)
         painter.end()
 
 
@@ -203,7 +291,7 @@ class KeyOverlayWindow(QWidget):
             self.config.active_preset
         )
         self._sync_preset_to_engine()
-        self._event_queue: queue.Queue[InputEvent] = queue.Queue()
+        self._event_queue: queue.Queue[InputEvent] = queue.Queue(maxsize=4096)
 
         self._click_through = config.click_through
         self._dragging = False
@@ -212,6 +300,8 @@ class KeyOverlayWindow(QWidget):
         self._resize_start_pos = QPoint()
         self._resize_start_size = (config.width, config.height)
         self._topmost_tick = 0
+        self._streamer_check_tick = 0
+        self._streamer_target_active = True
         self._session_started_at = time.monotonic()
         self._last_timer_second = -1
         self._font_minus_rect = QRect()
@@ -221,19 +311,68 @@ class KeyOverlayWindow(QWidget):
         self._preset_edit_rect = QRect()
         self._hovered_btn: str | None = None
 
+        self._rebuild_font_cache()
         self._setup_window()
         self._setup_tray()
         self._lock_button = LockToggleOverlayButton(
             font_family=self.config.font_family,
             on_toggle=self._on_lock_button_clicked,
+            on_streamer_mode=self._on_open_streamer_mode_dialog,
             on_context_menu=self._on_lock_button_context_menu,
         )
-        self._lock_button.set_locked(self._click_through)
+        self._refresh_streamer_target_state(force=True)
+        self._sync_floating_controls_state()
         self._setup_timers()
+
+    def _rebuild_font_cache(self) -> None:
+        """paintEvent での毎フレーム生成を避けるためフォントとメトリクスをキャッシュする。"""
+        fam = self.config.font_family
+        fs = self.config.font_size
+        self._font_banner = QFont(fam, 9, QFont.Weight.Bold)
+        self._font_small_bold = QFont(fam, 8, QFont.Weight.Bold)
+        self._font_frame = QFont("Consolas", max(8, fs - 2), QFont.Weight.Bold)
+        self._fm_frame = QFontMetrics(self._font_frame)
+        self._font_dir = QFont(fam, fs, QFont.Weight.Bold)
+        self._font_kw = QFont(fam, max(9, fs - 1), QFont.Weight.DemiBold)
+        self._fm_kw = QFontMetrics(self._font_kw)
+        self._font_badge = QFont(fam, max(9, fs - 1), QFont.Weight.Bold)
+        self._font_now_badge = QFont(fam, max(9, min(13, fs - 2)), QFont.Weight.Bold)
+        self._font_timer = QFont("Consolas", 8, QFont.Weight.Bold)
+        self._fm_timer = QFontMetrics(self._font_timer)
+
+    def _save_config_safely(self) -> None:
+        """設定保存時の I/O エラーでアプリが落ちないよう安全に保存する。"""
+        try:
+            self.config.save(self.config_path)
+        except OSError:
+            pass
+
+    def _clamp_geometry_to_screens(self) -> None:
+        """マルチモニター構成変更などでウィンドウが画面外へ消えていた場合、表示領域内へ戻す。"""
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
+        win_rect = QRect(self.config.x, self.config.y, self.config.width, self.config.height)
+        for screen in screens:
+            avail = screen.availableGeometry()
+            inter = win_rect.intersected(avail)
+            if inter.width() >= 60 and inter.height() >= 60:
+                return
+
+        primary = QGuiApplication.primaryScreen() or screens[0]
+        avail = primary.availableGeometry()
+        new_x = max(avail.left() + 20, min(self.config.x, avail.right() - min(self.config.width, avail.width())))
+        new_y = max(avail.top() + 20, min(self.config.y, avail.bottom() - min(self.config.height, avail.height())))
+        self.config.x = new_x
+        self.config.y = new_y
+        self.move(new_x, new_y)
 
     def enqueue_event(self, event: InputEvent) -> None:
         """バックグラウンドの InputProvider スレッドから安全にイベントを受け取る。"""
-        self._event_queue.put_nowait(event)
+        try:
+            self._event_queue.put_nowait(event)
+        except queue.Full:
+            pass
 
     def _setup_window(self) -> None:
         self.setWindowTitle("NGS Key Display Overlay")
@@ -253,7 +392,8 @@ class KeyOverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
         self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
-        self.setMinimumSize(220, 160)
+        self._clamp_geometry_to_screens()
+        self.setMinimumSize(260, 200)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -296,15 +436,55 @@ class KeyOverlayWindow(QWidget):
         if new_size == self.config.font_size:
             return
         self.config.font_size = new_size
+        self._rebuild_font_cache()
         self._sync_layout_metrics()
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
+    def _is_streamer_recording_paused(self) -> bool:
+        """配信者モード有効かつ対象アプリ以外がアクティブ（記録一時停止中）かを返す。"""
+        return bool(
+            self.config.streamer_mode_enabled
+            and self.config.streamer_target_exe
+            and not self._streamer_target_active
+        )
+
+    def _refresh_streamer_target_state(self, *, force: bool = False) -> bool:
+        """配信者モードの対象 .exe が最前面かどうかを更新し、状態変化があれば True を返す。"""
+        if not self.config.streamer_mode_enabled or not self.config.streamer_target_exe:
+            changed = not self._streamer_target_active
+            self._streamer_target_active = True
+            return changed
+
+        if sys.platform != "win32":
+            # 非 Windows のデモ環境ではテスト確認のためアクティブ扱い
+            changed = not self._streamer_target_active
+            self._streamer_target_active = True
+            return changed
+
+        fg_path = get_foreground_executable_path()
+        now_active = is_target_exe_active(fg_path, self.config.streamer_target_exe)
+        changed = (now_active != self._streamer_target_active) or force
+        if self._streamer_target_active and not now_active:
+            # 対象アプリから離れた瞬間に押しっぱなし状態を解放してキー張り付きを防ぐ
+            self.engine.release_all(time.monotonic())
+        self._streamer_target_active = now_active
+        return changed
+
+    def _sync_floating_controls_state(self) -> None:
+        self._lock_button.set_state(
+            locked=self._click_through,
+            streamer_enabled=bool(
+                self.config.streamer_mode_enabled and self.config.streamer_target_exe
+            ),
+            streamer_paused=self._is_streamer_recording_paused(),
+        )
+
     def _sync_lock_button(self, *, show: bool = False) -> None:
-        btn_x = self.x() + self.width() - _LOCK_BTN_WIDTH - 8
+        btn_x = self.x() + self.width() - _FLOATING_BAR_WIDTH - 8
         btn_y = self.y() + 8
         self._lock_button.move(btn_x, btn_y)
-        self._lock_button.set_locked(self._click_through)
+        self._sync_floating_controls_state()
         if show or self.isVisible():
             if not self._lock_button.isVisible():
                 self._lock_button.show()
@@ -314,6 +494,19 @@ class KeyOverlayWindow(QWidget):
         next_edit = self._click_through
         self._act_edit_mode.setChecked(next_edit)
         self._on_toggle_edit_mode(next_edit)
+
+    def _on_open_streamer_mode_dialog(self) -> None:
+        dlg = StreamerModeDialog(
+            enabled=self.config.streamer_mode_enabled,
+            target_exe=self.config.streamer_target_exe,
+        )
+        if dlg.exec():
+            self.config.streamer_mode_enabled = dlg.streamer_mode_enabled
+            self.config.streamer_target_exe = dlg.streamer_target_exe
+            self._save_config_safely()
+            self._refresh_streamer_target_state(force=True)
+            self._sync_floating_controls_state()
+            self.update()
 
     def _on_lock_button_context_menu(self, global_pos: QPoint) -> None:
         self._tray_menu.popup(global_pos)
@@ -346,6 +539,10 @@ class KeyOverlayWindow(QWidget):
         self._act_edit_mode.setChecked(not self._click_through)
         self._act_edit_mode.triggered.connect(self._on_toggle_edit_mode)
         menu.addAction(self._act_edit_mode)
+
+        act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
+        act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
+        menu.addAction(act_streamer)
 
         menu.addSeparator()
 
@@ -511,7 +708,7 @@ class KeyOverlayWindow(QWidget):
         self.config.active_preset = preset_id
         self._active_preset = self.preset_manager.get(preset_id)
         self._sync_preset_to_engine()
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self._rebuild_preset_menu()
         self.update()
 
@@ -528,7 +725,7 @@ class KeyOverlayWindow(QWidget):
             self._active_preset = self.preset_manager.get(self.config.active_preset)
             if self.config.active_preset and self._active_preset is None:
                 self.config.active_preset = ""
-                self.config.save(self.config_path)
+                self._save_config_safely()
             self._sync_preset_to_engine()
             self._rebuild_preset_menu()
             self.update()
@@ -568,50 +765,50 @@ class KeyOverlayWindow(QWidget):
 
     def _on_toggle_wasd_direction(self, checked: bool) -> None:
         self.config.wasd_as_direction = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_dir_only(self, checked: bool) -> None:
         self.config.show_direction_only_changes = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_newest_top(self, checked: bool) -> None:
         self.config.newest_on_top = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_pressed_bar(self, checked: bool) -> None:
         self.config.show_current_pressed_bar = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_frames(self, checked: bool) -> None:
         self.config.show_frame_count = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _set_duration_mode(self, mode: str, *, fps: int | None = None) -> None:
         self.config.duration_display_mode = mode
         if fps is not None:
             self.config.fps_base = fps
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_animations(self, checked: bool) -> None:
         self.config.enable_animations = checked
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_toggle_session_timer(self, checked: bool) -> None:
         self.config.show_session_timer = checked
         self._sync_layout_metrics()
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _set_bg_alpha(self, alpha: int) -> None:
         self.config.panel_background_alpha = alpha
-        self.config.save(self.config_path)
+        self._save_config_safely()
         self.update()
 
     def _on_clear_history(self) -> None:
@@ -633,15 +830,30 @@ class KeyOverlayWindow(QWidget):
         self.config.width = geo.width()
         self.config.height = geo.height()
         self._sync_layout_metrics()
-        self.config.save(self.config_path)
+        self._save_config_safely()
 
     def _on_tick(self) -> None:
         changed = False
+
+        # 配信者モード有効時は約 100ms ごとに最前面アプリの .exe を確認
+        if self.config.streamer_mode_enabled and self.config.streamer_target_exe:
+            self._streamer_check_tick += 1
+            if self._streamer_check_tick >= 6:
+                self._streamer_check_tick = 0
+                if self._refresh_streamer_target_state():
+                    self._sync_floating_controls_state()
+                    changed = True
+
+        recording_paused = self._is_streamer_recording_paused()
+
         while True:
             try:
                 ev = self._event_queue.get_nowait()
             except queue.Empty:
                 break
+            if recording_paused:
+                # 対象外アプリがアクティブな間はパスワード・チャット保護のため一切記録しない
+                continue
             if self.engine.process_event(ev):
                 changed = True
             if self.event_logger is not None:
@@ -730,8 +942,8 @@ class KeyOverlayWindow(QWidget):
         global_pos = event.globalPosition().toPoint()
         if self._resizing:
             delta = global_pos - self._resize_start_pos
-            new_w = max(220, self._resize_start_size[0] + delta.x())
-            new_h = max(160, self._resize_start_size[1] + delta.y())
+            new_w = max(260, self._resize_start_size[0] + delta.x())
+            new_h = max(200, self._resize_start_size[1] + delta.y())
             self.resize(new_w, new_h)
             return
         if self._dragging:
@@ -801,7 +1013,7 @@ class KeyOverlayWindow(QWidget):
 
         # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
         top_y = 8
-        btn_reserve = _LOCK_BTN_WIDTH + _LOCK_BTN_GAP
+        btn_reserve = _FLOATING_BAR_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
             pen = QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.DashLine)
             painter.setPen(pen)
@@ -812,14 +1024,10 @@ class KeyOverlayWindow(QWidget):
             banner_path = QPainterPath()
             banner_path.addRoundedRect(banner_rect, 6, 6)
             painter.fillPath(banner_path, QColor(14, 165, 233, 195))
-            banner_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
-            painter.setFont(banner_font)
+            painter.setFont(self._font_banner)
             painter.setPen(QColor("#FFFFFF"))
-            painter.drawText(
-                banner_rect,
-                Qt.AlignmentFlag.AlignCenter,
-                "調整中: ドラッグ / 右下リサイズ",
-            )
+            banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
+            painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
             top_y += _LOCK_BTN_HEIGHT + 6
 
             # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
@@ -920,9 +1128,8 @@ class KeyOverlayWindow(QWidget):
 
         elapsed_text = format_elapsed_hms(now - self._session_started_at)
         label_text = f"PLAY {elapsed_text}"
-        timer_font = QFont("Consolas", 8, QFont.Weight.Bold)
-        painter.setFont(timer_font)
-        fm = QFontMetrics(timer_font)
+        painter.setFont(self._font_timer)
+        fm = self._fm_timer
 
         pill_w = fm.horizontalAdvance(label_text) + 22
         left_x = 10
@@ -933,10 +1140,12 @@ class KeyOverlayWindow(QWidget):
         painter.setPen(QPen(QColor(148, 163, 184, 80), 0.9))
         painter.drawPath(pill_path)
 
-        # 稼働インジケーター（小さなシアン点）
+        # 稼働インジケーター（配信者モード待機中はアンバー、通常時はシアン）
         dot_y = y + (footer_h - 5) / 2.0
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#38BDF8"))
+        painter.setBrush(
+            QColor("#FBBF24") if self._is_streamer_recording_paused() else QColor("#38BDF8")
+        )
         painter.drawEllipse(QRectF(left_x + 6, dot_y, 5, 5))
 
         painter.setPen(QColor("#CBD5E1"))
@@ -947,6 +1156,9 @@ class KeyOverlayWindow(QWidget):
         )
 
         # 右下に現在の基準 FPS / 時間単位を小さく表示（配置調整中はリサイズハンドルを避ける）
+        right_margin = 22 if not self._click_through else 10
+        right_cursor = rect.width() - right_margin
+
         if self.config.show_frame_count:
             if self.config.duration_display_mode == "seconds":
                 unit_text = "SEC"
@@ -955,9 +1167,8 @@ class KeyOverlayWindow(QWidget):
             else:
                 unit_text = f"{self.config.fps_base}fps"
 
-            right_margin = 22 if not self._click_through else 10
             unit_w = fm.horizontalAdvance(unit_text) + 12
-            unit_x = rect.width() - right_margin - unit_w
+            unit_x = right_cursor - unit_w
             if unit_x > left_x + pill_w + 8:
                 unit_rect = QRectF(unit_x, y, unit_w, footer_h)
                 unit_path = QPainterPath()
@@ -967,6 +1178,32 @@ class KeyOverlayWindow(QWidget):
                 painter.drawPath(unit_path)
                 painter.setPen(QColor("#7DD3FC"))
                 painter.drawText(unit_rect, Qt.AlignmentFlag.AlignCenter, unit_text)
+                right_cursor = unit_x - 5
+
+        # 配信者モード有効時は対象 EXE 名を中央右寄りに小さく表示
+        if self.config.streamer_mode_enabled and self.config.streamer_target_exe:
+            exe_name = extract_exe_basename(self.config.streamer_target_exe)
+            if exe_name:
+                paused = self._is_streamer_recording_paused()
+                tag_text = f"⏸ {exe_name}" if paused else f"● {exe_name}"
+                avail_mid = right_cursor - (left_x + pill_w + 8)
+                if avail_mid >= 56:
+                    elided = fm.elidedText(tag_text, Qt.TextElideMode.ElideMiddle, avail_mid - 10)
+                    tag_w = min(avail_mid, fm.horizontalAdvance(elided) + 10)
+                    tag_x = right_cursor - tag_w
+                    tag_rect = QRectF(tag_x, y, tag_w, footer_h)
+                    tag_path = QPainterPath()
+                    tag_path.addRoundedRect(tag_rect, 4, 4)
+                    painter.fillPath(
+                        tag_path,
+                        QColor(120, 53, 15, 190) if paused else QColor(6, 78, 59, 185),
+                    )
+                    painter.setPen(
+                        QPen(QColor("#FCD34D") if paused else QColor("#34D399"), 0.9)
+                    )
+                    painter.drawPath(tag_path)
+                    painter.setPen(QColor("#FEF3C7") if paused else QColor("#D1FAE5"))
+                    painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, elided)
 
         painter.restore()
 
@@ -1177,21 +1414,33 @@ class KeyOverlayWindow(QWidget):
         bar_h = _LOCK_BTN_HEIGHT
         pressed = self.engine.get_pressed_badges()
 
-        bar_w = max(100, width - 16 - reserve_right)
+        bar_w = max(84, width - 16 - reserve_right)
         bar_rect = QRectF(8, top_y, bar_w, bar_h)
         path = QPainterPath()
         path.addRoundedRect(bar_rect, 6, 6)
-        painter.fillPath(path, QColor(15, 23, 42, 165))
-        painter.setPen(QPen(QColor(148, 163, 184, 90), 1.0))
+        paused = self._is_streamer_recording_paused()
+        painter.fillPath(path, QColor(45, 24, 8, 175) if paused else QColor(15, 23, 42, 165))
+        painter.setPen(
+            QPen(QColor(251, 191, 36, 130) if paused else QColor(148, 163, 184, 90), 1.0)
+        )
         painter.drawPath(path)
 
         max_x = int(bar_rect.right()) - 6
         x = 14
-        label_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
-        painter.setFont(label_font)
-        painter.setPen(QColor("#94A3B8"))
+        painter.setFont(self._font_banner)
+        painter.setPen(QColor("#FCD34D") if paused else QColor("#94A3B8"))
         painter.drawText(QRect(x, top_y, 34, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
         x += 36
+
+        if paused:
+            painter.setFont(self._font_small_bold)
+            painter.setPen(QColor("#FEF3C7"))
+            painter.drawText(
+                QRect(x, top_y, max(10, max_x - x), bar_h),
+                Qt.AlignmentFlag.AlignVCenter,
+                "⏸ 待機中",
+            )
+            return top_y + bar_h + 6
 
         # 裏パレット有効中は紫色の「裏」インジケーターを表示
         if self.engine.is_back_palette_active():
@@ -1201,22 +1450,16 @@ class KeyOverlayWindow(QWidget):
             painter.fillPath(back_path, QColor(126, 34, 206, 235))
             painter.setPen(QPen(QColor("#D8B4FE"), 1.0))
             painter.drawPath(back_path)
-            back_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
-            painter.setFont(back_font)
+            painter.setFont(self._font_small_bold)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(back_rect, Qt.AlignmentFlag.AlignCenter, "裏")
             x += 29
 
         if not pressed:
-            painter.setFont(label_font)
+            painter.setFont(self._font_banner)
             painter.setPen(QColor("#64748B"))
             painter.drawText(QRect(x, top_y, max(10, max_x - x), bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
         else:
-            badge_font = QFont(
-                self.config.font_family,
-                max(9, min(13, self.config.font_size - 2)),
-                QFont.Weight.Bold,
-            )
             for badge in pressed:
                 w_used = self._draw_badge(
                     painter,
@@ -1224,7 +1467,7 @@ class KeyOverlayWindow(QWidget):
                     x,
                     top_y + 3,
                     bar_h - 6,
-                    badge_font,
+                    self._font_now_badge,
                     is_held=True,
                     alpha=self.config.opacity,
                     now=now,
@@ -1305,9 +1548,8 @@ class KeyOverlayWindow(QWidget):
                 mode=self.config.duration_display_mode,
                 fps=self.config.fps_base,
             )
-            frame_font = QFont("Consolas", max(8, self.config.font_size - 2), QFont.Weight.Bold)
-            painter.setFont(frame_font)
-            fm = QFontMetrics(frame_font)
+            painter.setFont(self._font_frame)
+            fm = self._fm_frame
 
             if self.config.duration_display_mode == "milliseconds":
                 base_min_w = max(52, int(self.config.font_size * 4.1))
@@ -1351,8 +1593,7 @@ class KeyOverlayWindow(QWidget):
                 painter.drawPath(dir_path)
                 painter.setPen(QColor("#7DD3FC"))
 
-            dir_font = QFont(self.config.font_family, self.config.font_size, QFont.Weight.Bold)
-            painter.setFont(dir_font)
+            painter.setFont(self._font_dir)
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
             x += dir_w + 6
 
@@ -1368,14 +1609,9 @@ class KeyOverlayWindow(QWidget):
         badges_right_limit = width - 10
         kw_rect: QRectF | None = None
         kw_elided = ""
-        kw_font = QFont(
-            self.config.font_family,
-            max(9, self.config.font_size - 1),
-            QFont.Weight.DemiBold,
-        )
 
         if keyword_text:
-            kw_fm = QFontMetrics(kw_font)
+            kw_fm = self._fm_kw
             max_kw_w = max(64, int((width - x - 18) * 0.55))
             kw_elided = kw_fm.elidedText(
                 keyword_text, Qt.TextElideMode.ElideRight, max(24, max_kw_w - 14)
@@ -1387,7 +1623,6 @@ class KeyOverlayWindow(QWidget):
                 badges_right_limit = int(kw_x) - 6
 
         # 4. キー・マウスバッジ群
-        badge_font = QFont(self.config.font_family, max(9, self.config.font_size - 1), QFont.Weight.Bold)
         for badge in entry.badges:
             if x >= badges_right_limit - 24:
                 break
@@ -1398,7 +1633,7 @@ class KeyOverlayWindow(QWidget):
                 x,
                 y + 3,
                 row_h - 6,
-                badge_font,
+                self._font_badge,
                 is_held=is_held,
                 alpha=1.0,
                 now=now,
@@ -1440,7 +1675,7 @@ class KeyOverlayWindow(QWidget):
             painter.setPen(QPen(border_color, 1.3 if is_active_row else 1.0))
             painter.drawPath(kw_path)
 
-            painter.setFont(kw_font)
+            painter.setFont(self._font_kw)
             painter.setPen(text_color)
             painter.drawText(kw_rect, Qt.AlignmentFlag.AlignCenter, kw_elided)
 

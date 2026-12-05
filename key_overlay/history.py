@@ -114,8 +114,10 @@ class KeyHistoryEngine:
         return badges
 
     def clear(self) -> None:
-        """履歴をすべて消去する（現在押下中の物理状態は維持、トグル裏パレットは表へリセット）。"""
+        """履歴・現在押下状態・トグル裏パレットをすべて初期化（キー張り付き解消にも使用）。"""
         self._entries.clear()
+        self._pressed.clear()
+        self._last_direction = "・"
         self._back_palette_toggled = False
 
     def release_all(self, timestamp: float | None = None) -> None:

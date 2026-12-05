@@ -55,7 +55,7 @@ class TestConfigAndUtils(unittest.TestCase):
             cfg = OverlayConfig(
                 x=120,
                 y=240,
-                width=50,  # 下限 220 に丸められる
+                width=50,  # 下限 260 に丸められる
                 opacity=5.0,  # 上限 1.0 に丸められる
                 key_aliases={"MOUSE_MB4": "武器PA"},
             )
@@ -64,7 +64,7 @@ class TestConfigAndUtils(unittest.TestCase):
             loaded = OverlayConfig.load(cfg_path)
             self.assertEqual(loaded.x, 120)
             self.assertEqual(loaded.y, 240)
-            self.assertEqual(loaded.width, 220)
+            self.assertEqual(loaded.width, 260)
             self.assertEqual(loaded.opacity, 1.0)
             self.assertEqual(loaded.resolve_label("MOUSE_MB4", "MB4"), "武器PA")
 
@@ -112,6 +112,8 @@ class TestConfigAndUtils(unittest.TestCase):
                 duration_display_mode="milliseconds",
                 enable_animations=False,
                 show_session_timer=False,
+                streamer_mode_enabled=True,
+                streamer_target_exe=r"  C:\Games\pso2_bin\pso2.exe  ",
             )
             cfg.save(cfg_path)
             loaded = OverlayConfig.load(cfg_path)
@@ -119,6 +121,8 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertEqual(loaded.duration_display_mode, "milliseconds")
             self.assertFalse(loaded.enable_animations)
             self.assertFalse(loaded.show_session_timer)
+            self.assertTrue(loaded.streamer_mode_enabled)
+            self.assertEqual(loaded.streamer_target_exe, r"C:\Games\pso2_bin\pso2.exe")
 
         # 不正な duration_display_mode や FPS 範囲外は安全にクランプされる
         bad = OverlayConfig(fps_base=9999, duration_display_mode="unknown")

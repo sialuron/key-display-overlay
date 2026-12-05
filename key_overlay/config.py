@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
 
 
@@ -64,6 +65,10 @@ class OverlayConfig:
     show_session_timer: bool = True  # True: 画面下部に起動時間（プレイ時間）を表示
     merge_window_ms: int = 40  # 同時押しとして 1 行にまとめる許容時間 (ms)
 
+    # 配信者モード（指定 .exe がアクティブな間のみ入力を記録・表示）
+    streamer_mode_enabled: bool = False
+    streamer_target_exe: str = ""
+
     # プリセット（特定キー → アクションキーワードをログ右端に表示）
     active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
 
@@ -92,28 +97,33 @@ class OverlayConfig:
             raw = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return cls()
+        if not isinstance(raw, dict):
+            return cls()
 
         valid_fields = cls.__dataclass_fields__
         filtered = {k: v for k, v in raw.items() if k in valid_fields}
-        cfg = cls(**filtered)
-        cfg.clamp()
-        return cfg
+        try:
+            cfg = cls(**filtered)
+            cfg.clamp()
+            return cfg
+        except (TypeError, ValueError):
+            return cls()
 
     def save(self, path: Path | str | None = None) -> Path:
-        """現在の設定を JSON ファイルに保存する。"""
+        """現在の設定を JSON ファイルに安全（アトミック）に保存する。"""
         self.clamp()
         target = Path(path) if path else DEFAULT_CONFIG_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n"
+        tmp_path = target.with_suffix(target.suffix + ".tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, target)
         return target
 
     def clamp(self) -> None:
         """設定値が異常範囲にならないよう丸める。"""
-        self.width = max(220, min(1600, int(self.width)))
-        self.height = max(160, min(2160, int(self.height)))
+        self.width = max(260, min(1600, int(self.width)))
+        self.height = max(200, min(2160, int(self.height)))
         self.font_size = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, int(self.font_size)))
         self.row_height = max(22, min(60, int(self.row_height)))
         self.max_rows = max(4, min(120, int(self.max_rows)))
@@ -123,6 +133,8 @@ class OverlayConfig:
         self.merge_window_ms = max(0, min(200, int(self.merge_window_ms)))
         self.opacity = max(0.2, min(1.0, float(self.opacity)))
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))
+        self.streamer_mode_enabled = bool(self.streamer_mode_enabled)
+        self.streamer_target_exe = str(self.streamer_target_exe or "").strip()
 
     def sync_metrics_to_layout(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""

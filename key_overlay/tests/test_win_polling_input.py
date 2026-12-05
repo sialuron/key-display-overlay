@@ -25,8 +25,10 @@ class TestWinPollingInput(unittest.TestCase):
         self.assertNotIn(0x11, table)
         self.assertNotIn(0x12, table)
 
-        # W キーは移動カテゴリ
+        # W キーは移動カテゴリ、F13〜F24 も含まれる
         self.assertEqual(table[ord("W")], (DeviceType.KEYBOARD, "KEY_W", "W", KeyCategory.MOVEMENT))
+        self.assertEqual(table[0x7C][1], "KEY_F13")
+        self.assertEqual(table[0x87][1], "KEY_F24")
 
     def test_poll_state_tracker_detects_press_hold_and_release(self) -> None:
         table = build_poll_vkey_table()

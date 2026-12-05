@@ -371,11 +371,56 @@ class PresetEditorDialog(QDialog):
         for r in rows:
             self._table.removeRow(r)
 
+    def _find_duplicate_keys(self) -> list[str]:
+        """テーブル内で正規化後に重複しているキー表記を検出して返す。"""
+        seen: dict[str, str] = {}
+        duplicates: list[str] = []
+        for r in range(self._table.rowCount()):
+            key_item = self._table.item(r, 0)
+            key_expr = key_item.text().strip() if key_item else ""
+            if not key_expr:
+                continue
+            if "+" in key_expr:
+                parts = sorted(
+                    p for p in (normalize_key_token(t) for t in key_expr.split("+")) if p
+                )
+                norm_key = "+".join(parts)
+            else:
+                norm_key = normalize_key_token(key_expr)
+            if not norm_key:
+                continue
+            if norm_key in seen and key_expr not in duplicates:
+                duplicates.append(f"{seen[norm_key]} / {key_expr}")
+            else:
+                seen[norm_key] = key_expr
+        return duplicates
+
     def _on_save_and_accept(self) -> None:
+        duplicates = self._find_duplicate_keys()
+        if duplicates:
+            ans = QMessageBox.question(
+                self,
+                "重複キーの確認",
+                "同じキーを指す行が重複しています（下の行が優先されます）:\n"
+                + "\n".join(f"  ・{d}" for d in duplicates)
+                + "\n\nこのまま保存しますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
         if not self._current_preset_id:
             name = self._name_edit.text().strip() or "カスタムプリセット"
             self._current_preset_id = self._allocate_unique_id(name)
         preset = self._collect_form_to_preset(self._current_preset_id)
-        self._manager.save_preset(preset)
+        try:
+            self._manager.save_preset(preset)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "保存エラー",
+                f"プリセットの保存に失敗しました。\nフォルダの書き込み権限を確認してください。\n\n詳細: {exc}",
+            )
+            return
         self.selected_preset_id = preset.preset_id
         self.accept()

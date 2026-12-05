@@ -194,6 +194,18 @@ class TestKeyHistoryEngine(unittest.TestCase):
         self.assertEqual(format_elapsed_hms(65.9), "00:01:05")
         self.assertEqual(format_elapsed_hms(3661.2), "01:01:01")
 
+    def test_clear_resets_stuck_pressed_keys(self) -> None:
+        cfg = OverlayConfig(wasd_as_direction=True)
+        engine = KeyHistoryEngine(cfg)
+        engine.process_event(make_key("KEY_W", "W", InputAction.PRESS, 1.0, KeyCategory.MOVEMENT))
+        engine.process_event(make_key("KEY_E", "E", InputAction.PRESS, 1.1))
+        self.assertEqual([b.label for b in engine.get_pressed_badges()], ["↑", "E"])
+
+        engine.clear()
+        self.assertEqual(engine.entries, [])
+        self.assertEqual(engine.get_pressed_badges(), [])
+        self.assertEqual(engine.current_direction(), "・")
+
 
 if __name__ == "__main__":
     unittest.main()

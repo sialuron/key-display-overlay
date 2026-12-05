@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 import sys
 
 GWL_EXSTYLE = -20
@@ -21,6 +22,128 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+ERROR_ALREADY_EXISTS = 183
+
+
+def normalize_exe_path(path: str) -> str:
+    """実行ファイルパスを比較用に正規化する（大文字小文字・スラッシュ・引用符を吸収）。"""
+    cleaned = path.strip().strip('"').strip("'")
+    if not cleaned:
+        return ""
+    # Windows パス区切りを統一し、大文字小文字を区別せずに比較できるようにする
+    normalized = cleaned.replace("/", "\\")
+    while "\\\\" in normalized and not normalized.startswith("\\\\"):
+        normalized = normalized.replace("\\\\", "\\")
+    return normalized.rstrip("\\").lower()
+
+
+def is_target_exe_active(foreground_path: str | None, target_exe_path: str) -> bool:
+    """最前面ウィンドウの実行ファイルパスが、指定された対象 EXE パスと一致するか判定する。"""
+    target_norm = normalize_exe_path(target_exe_path)
+    if not target_norm or not foreground_path:
+        return False
+    fg_norm = normalize_exe_path(foreground_path)
+    if not fg_norm:
+        return False
+    return fg_norm == target_norm
+
+
+def get_foreground_executable_path() -> str | None:
+    """現在アクティブ（最前面）なウィンドウの実行ファイル（.exe）のフルパスを返す。
+
+    Windows 標準の最小権限フラグ `PROCESS_QUERY_LIMITED_INFORMATION` のみを使用し、
+    対象プロセスのメモリ読み取りや介入は一切行わない。
+    """
+    if sys.platform != "win32":
+        return None
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int32
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int32
+
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+
+    pid = ctypes.c_uint32(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return None
+
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not h_proc:
+        return None
+
+    try:
+        buf_len = ctypes.c_uint32(1024)
+        buf = ctypes.create_unicode_buffer(buf_len.value)
+        ok = kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len))
+        if not ok:
+            return None
+        return buf.value
+    finally:
+        kernel32.CloseHandle(h_proc)
+
+
+class SingleInstanceGuard:
+    """Windows Named Mutex による二重起動防止ガード（非 Windows では常に成功）。"""
+
+    def __init__(self, mutex_name: str = "Local\\NGSKeyDisplayOverlay_SingleInstance") -> None:
+        self.mutex_name = mutex_name
+        self._handle: int | None = None
+        self.already_running: bool = False
+
+    def acquire(self) -> bool:
+        """排他ロックの取得を試みる。既に別インスタンスが起動中なら False を返す。"""
+        if sys.platform != "win32":
+            return True
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.GetLastError.argtypes = []
+        kernel32.GetLastError.restype = ctypes.c_uint32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int32
+
+        handle = kernel32.CreateMutexW(None, False, self.mutex_name)
+        if not handle:
+            return True
+
+        last_err = int(kernel32.GetLastError())
+        if last_err == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            self.already_running = True
+            return False
+
+        self._handle = int(handle)
+        return True
+
+    def release(self) -> None:
+        if sys.platform == "win32" and self._handle:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int32
+            kernel32.CloseHandle(self._handle)
+            self._handle = None
 
 
 def apply_overlay_window_style(hwnd: int, *, click_through: bool) -> bool:
@@ -157,3 +280,11 @@ def keep_window_topmost(hwnd: int) -> bool:
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
     )
+
+
+def extract_exe_basename(path: str) -> str:
+    """実行ファイルパスから表示用のファイル名部分（例: pso2.exe）を取り出す。"""
+    cleaned = path.strip().strip('"').strip("'")
+    if not cleaned:
+        return ""
+    return Path(cleaned.replace("\\", "/")).name

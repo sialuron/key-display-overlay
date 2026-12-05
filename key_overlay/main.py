@@ -85,73 +85,88 @@ def main(argv: list[str] | None = None) -> int:
 
     from .paths import ensure_bundled_presets_copied
     from .ui.overlay_window import KeyOverlayWindow
-
-    ensure_bundled_presets_copied()
-
-    config = OverlayConfig.load(args.config)
-    if args.edit:
-        config.click_through = False
-    if args.preset is not None:
-        config.active_preset = args.preset
-
-    event_logger: JsonlInputLogger | None = None
-    if args.log_jsonl is not None:
-        event_logger = JsonlInputLogger(args.log_jsonl)
-        event_logger.open()
+    from .win32_window import SingleInstanceGuard
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     signal.signal(signal.SIGINT, lambda *_args: app.quit())
 
-    window = KeyOverlayWindow(
-        config=config,
-        config_path=args.config,
-        event_logger=event_logger,
-    )
-
-    manager = InputManager()
-    if args.demo or sys.platform != "win32":
-        if not args.demo and sys.platform != "win32":
-            _safe_print(
-                "[Info] 非 Windows 環境のため、デモ入力モード (--demo) で起動します。",
-                err=True,
-            )
-        else:
-            _safe_print("[Info] デモ入力モード (--demo) で起動しました。")
-        manager.register(DemoInputProvider(loop=True))
-    elif args.backend == "poll":
-        _safe_print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz)")
-        manager.register(WindowsPollingInputProvider(capture_keyboard=True, capture_mouse=True))
-    else:
-        admin = is_running_as_admin()
-        _safe_print(
-            f"[Info] 入力バックエンド: Windows Raw Input API (管理者権限: {'ON' if admin else 'OFF'})"
+    instance_guard = SingleInstanceGuard()
+    if not instance_guard.acquire():
+        _safe_print("[Info] すでに別ウィンドウで起動しているため終了します。", err=True)
+        QMessageBox.information(
+            None,
+            "NGS Key Display Overlay",
+            "すでに本アプリが起動しています。\n\n"
+            "画面右上の「🔒 ロック」ボタン、またはタスクトレイの「K」アイコンから操作してください。",
         )
-        if not admin:
-            _safe_print(
-                "[Hint] PSO2:NGS フォーカス中にキーが反応しない場合は、"
-                "PowerShell を「管理者として実行」して起動するか、`--backend poll` をお試しください。"
-            )
-        manager.register(WindowsRawInputProvider(capture_keyboard=True, capture_mouse=True))
-        # 将来ゲームパッド対応を有効にする場合は、ここにプロバイダを追加するだけ:
-        # manager.register(XInputGamepadProvider(user_index=0))
+        return 0
 
     try:
-        manager.start_all(window.enqueue_event)
-        window.show()
-        return app.exec()
-    except Exception as exc:
-        _safe_print(f"[Error] 起動に失敗しました: {exc}", err=True)
-        QMessageBox.critical(
-            None,
-            "NGS Key Display Overlay - 起動エラー",
-            f"入力監視の開始に失敗しました。\n\n詳細: {exc}",
+        ensure_bundled_presets_copied()
+
+        config = OverlayConfig.load(args.config)
+        if args.edit:
+            config.click_through = False
+        if args.preset is not None:
+            config.active_preset = args.preset
+
+        event_logger: JsonlInputLogger | None = None
+        if args.log_jsonl is not None:
+            event_logger = JsonlInputLogger(args.log_jsonl)
+            event_logger.open()
+
+        window = KeyOverlayWindow(
+            config=config,
+            config_path=args.config,
+            event_logger=event_logger,
         )
-        return 1
+
+        manager = InputManager()
+        if args.demo or sys.platform != "win32":
+            if not args.demo and sys.platform != "win32":
+                _safe_print(
+                    "[Info] 非 Windows 環境のため、デモ入力モード (--demo) で起動します。",
+                    err=True,
+                )
+            else:
+                _safe_print("[Info] デモ入力モード (--demo) で起動しました。")
+            manager.register(DemoInputProvider(loop=True))
+        elif args.backend == "poll":
+            _safe_print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz)")
+            manager.register(WindowsPollingInputProvider(capture_keyboard=True, capture_mouse=True))
+        else:
+            admin = is_running_as_admin()
+            _safe_print(
+                f"[Info] 入力バックエンド: Windows Raw Input API (管理者権限: {'ON' if admin else 'OFF'})"
+            )
+            if not admin:
+                _safe_print(
+                    "[Hint] PSO2:NGS フォーカス中にキーが反応しない場合は、"
+                    "PowerShell を「管理者として実行」して起動するか、`--backend poll` をお試しください。"
+                )
+            manager.register(WindowsRawInputProvider(capture_keyboard=True, capture_mouse=True))
+            # 将来ゲームパッド対応を有効にする場合は、ここにプロバイダを追加するだけ:
+            # manager.register(XInputGamepadProvider(user_index=0))
+
+        try:
+            manager.start_all(window.enqueue_event)
+            window.show()
+            return app.exec()
+        except Exception as exc:
+            _safe_print(f"[Error] 起動に失敗しました: {exc}", err=True)
+            QMessageBox.critical(
+                None,
+                "NGS Key Display Overlay - 起動エラー",
+                f"入力監視の開始に失敗しました。\n\n詳細: {exc}",
+            )
+            return 1
+        finally:
+            manager.stop_all()
+            if event_logger is not None:
+                event_logger.close()
     finally:
-        manager.stop_all()
-        if event_logger is not None:
-            event_logger.close()
+        instance_guard.release()
 
 
 if __name__ == "__main__":
