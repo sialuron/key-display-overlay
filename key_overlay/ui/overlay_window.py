@@ -37,6 +37,7 @@ from ..config import (
     FONT_SIZE_MAX,
     FONT_SIZE_MIN,
     FOOTER_RESERVED_HEIGHT,
+    IDLE_CLEAR_OPTIONS,
     SUPPORTED_FPS_OPTIONS,
     OverlayConfig,
     compute_max_rows_for_height,
@@ -303,6 +304,8 @@ class KeyOverlayWindow(QWidget):
         self._streamer_check_tick = 0
         self._streamer_target_active = True
         self._session_started_at = time.monotonic()
+        self._last_input_at = self._session_started_at
+        self._idle_flush_started_at: float | None = None
         self._last_timer_second = -1
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
@@ -620,6 +623,23 @@ class KeyOverlayWindow(QWidget):
         act_timer.triggered.connect(self._on_toggle_session_timer)
         menu.addAction(act_timer)
 
+        idle_menu = menu.addMenu("無操作でログ自動クリア")
+        self._idle_clear_group = QActionGroup(self)
+        self._idle_clear_group.setExclusive(True)
+        for sec in IDLE_CLEAR_OPTIONS:
+            if sec == 0:
+                lbl = "OFF（自動クリアしない）"
+            elif sec == 10:
+                lbl = f"{sec} 秒（標準）"
+            else:
+                lbl = f"{sec} 秒"
+            act = QAction(lbl, self)
+            act.setCheckable(True)
+            act.setChecked(self.config.idle_auto_clear_seconds == sec)
+            act.triggered.connect(lambda _checked, s=sec: self._set_idle_auto_clear(s))
+            self._idle_clear_group.addAction(act)
+            idle_menu.addAction(act)
+
         menu.addSeparator()
 
         # プリセット（特定キー → アクションキーワード）サブメニュー
@@ -806,12 +826,19 @@ class KeyOverlayWindow(QWidget):
         self._save_config_safely()
         self.update()
 
+    def _set_idle_auto_clear(self, seconds: int) -> None:
+        self.config.idle_auto_clear_seconds = seconds
+        self._idle_flush_started_at = None
+        self._save_config_safely()
+        self.update()
+
     def _set_bg_alpha(self, alpha: int) -> None:
         self.config.panel_background_alpha = alpha
         self._save_config_safely()
         self.update()
 
     def _on_clear_history(self) -> None:
+        self._idle_flush_started_at = None
         self.engine.clear()
         self.update()
 
@@ -834,6 +861,7 @@ class KeyOverlayWindow(QWidget):
 
     def _on_tick(self) -> None:
         changed = False
+        now = time.monotonic()
 
         # 配信者モード有効時は約 100ms ごとに最前面アプリの .exe を確認
         if self.config.streamer_mode_enabled and self.config.streamer_target_exe:
@@ -854,6 +882,12 @@ class KeyOverlayWindow(QWidget):
             if recording_paused:
                 # 対象外アプリがアクティブな間はパスワード・チャット保護のため一切記録しない
                 continue
+            self._last_input_at = now
+            if self._idle_flush_started_at is not None:
+                # 自動クリア演出中に新規入力が来たら、古いログを即消去して新しい入力を表示
+                self.engine.clear()
+                self._idle_flush_started_at = None
+                changed = True
             if self.engine.process_event(ev):
                 changed = True
             if self.event_logger is not None:
@@ -868,9 +902,32 @@ class KeyOverlayWindow(QWidget):
                 )
                 self.event_logger.write(ev, keyword=kw)
 
-        now = time.monotonic()
         entries = self.engine.entries
         has_active_hold = bool(entries and entries[0].ended_at is None)
+
+        # 無操作時の自動フラッシュクリア判定・完了処理
+        flush_active = False
+        if self._idle_flush_started_at is not None:
+            flush_total = 0.44 if self.config.enable_animations else 0.24
+            if (now - self._idle_flush_started_at) >= flush_total:
+                self.engine.clear()
+                self._idle_flush_started_at = None
+                entries = self.engine.entries
+                changed = True
+            else:
+                flush_active = True
+        elif (
+            self.config.idle_auto_clear_seconds > 0
+            and entries
+            and not has_active_hold
+            and not self.engine.get_pressed_badges()
+        ):
+            last_activity = max(entries[0].ended_at or entries[0].started_at, self._last_input_at)
+            if (now - last_activity) >= float(self.config.idle_auto_clear_seconds):
+                self._idle_flush_started_at = now
+                flush_active = True
+                changed = True
+
         anim_active = bool(
             self.config.enable_animations
             and entries
@@ -885,7 +942,7 @@ class KeyOverlayWindow(QWidget):
                 self._last_timer_second = elapsed_sec
                 timer_ticked = True
 
-        if changed or has_active_hold or anim_active or timer_ticked:
+        if changed or has_active_hold or anim_active or flush_active or timer_ticked:
             self.update()
 
         # 約 1 秒ごとに最前面属性を軽くリフレッシュ（仮想フルスクリーン復帰対策）
@@ -1085,6 +1142,14 @@ class KeyOverlayWindow(QWidget):
         painter.save()
         painter.setClipRect(QRect(0, top_y - 2, rect.width(), max(0, available_h + 4)))
 
+        flush_elapsed: float | None = (
+            max(0.0, now - self._idle_flush_started_at)
+            if self._idle_flush_started_at is not None
+            else None
+        )
+        flow_dir = 1.0 if self.config.newest_on_top else -1.0
+        sweep_distance = max(120.0, float(available_h) * 0.65)
+
         for idx, entry in enumerate(visible_entries):
             age_index = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
             row_alpha = self.config.opacity
@@ -1097,6 +1162,27 @@ class KeyOverlayWindow(QWidget):
             if push_offset > 0.0 and not is_newest:
                 y_pos = (y_pos - push_offset) if self.config.newest_on_top else (y_pos + push_offset)
 
+            slide_x_flush = 0.0
+            if flush_elapsed is not None:
+                if self.config.enable_animations:
+                    # 上から（または下から）連鎖的に加速しながら一気に流れて消える
+                    order_idx = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
+                    stagger = min(0.16, order_idx * 0.016)
+                    row_t = max(0.0, min(1.0, (flush_elapsed - stagger) / 0.26))
+                    eased_out = row_t * row_t * row_t
+                    y_pos += flow_dir * eased_out * sweep_distance
+                    slide_x_flush = -eased_out * 24.0
+                    row_alpha *= max(0.0, 1.0 - row_t)
+                else:
+                    row_t = max(0.0, min(1.0, flush_elapsed / 0.22))
+                    y_pos += flow_dir * (row_t * row_t) * (sweep_distance * 0.5)
+                    row_alpha *= max(0.0, 1.0 - row_t)
+                if row_alpha <= 0.01:
+                    continue
+
+            painter.save()
+            if slide_x_flush != 0.0:
+                painter.translate(slide_x_flush, 0.0)
             self._paint_history_row(
                 painter,
                 entry,
@@ -1107,6 +1193,24 @@ class KeyOverlayWindow(QWidget):
                 row_alpha,
                 is_newest,
             )
+            painter.restore()
+
+        # 無操作クリア時のシアン・スキャンライン演出
+        if flush_elapsed is not None and self.config.enable_animations and available_h > 0:
+            scan_p = min(1.0, flush_elapsed / 0.34)
+            scan_y = (
+                top_y + scan_p * available_h
+                if self.config.newest_on_top
+                else (top_y + available_h) - scan_p * available_h
+            )
+            scan_alpha = int(145 * (1.0 - scan_p))
+            if scan_alpha > 4:
+                scan_rect = QRectF(8, scan_y - 10, max(20, rect.width() - 16), 20)
+                scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.left(), scan_rect.bottom())
+                scan_grad.setColorAt(0.0, QColor(56, 189, 248, 0))
+                scan_grad.setColorAt(0.5, QColor(56, 189, 248, scan_alpha))
+                scan_grad.setColorAt(1.0, QColor(56, 189, 248, 0))
+                painter.fillRect(scan_rect, scan_grad)
 
         painter.restore()
 

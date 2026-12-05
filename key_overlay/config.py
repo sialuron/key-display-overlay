@@ -17,6 +17,7 @@ FONT_SIZE_MIN = 9
 FONT_SIZE_MAX = 28
 SUPPORTED_FPS_OPTIONS = (30, 60, 120, 144, 160)
 DURATION_DISPLAY_MODES = ("frames", "seconds", "milliseconds")
+IDLE_CLEAR_OPTIONS = (0, 5, 10, 20, 30)
 FOOTER_RESERVED_HEIGHT = 24
 
 
@@ -63,6 +64,7 @@ class OverlayConfig:
     duration_display_mode: str = "frames"  # "frames" | "seconds" | "milliseconds"
     enable_animations: bool = True  # True: グラフィカル演出＆スライドアニメーション ON
     show_session_timer: bool = True  # True: 画面下部に起動時間（プレイ時間）を表示
+    idle_auto_clear_seconds: int = 10  # 無操作時にログを一気に流してクリアする秒数 (0 = OFF)
     merge_window_ms: int = 40  # 同時押しとして 1 行にまとめる許容時間 (ms)
 
     # 配信者モード（指定 .exe がアクティブな間のみ入力を記録・表示）
@@ -130,6 +132,7 @@ class OverlayConfig:
         self.fps_base = max(30, min(240, int(self.fps_base)))
         if self.duration_display_mode not in DURATION_DISPLAY_MODES:
             self.duration_display_mode = "frames"
+        self.idle_auto_clear_seconds = max(0, min(300, int(self.idle_auto_clear_seconds)))
         self.merge_window_ms = max(0, min(200, int(self.merge_window_ms)))
         self.opacity = max(0.2, min(1.0, float(self.opacity)))
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))

@@ -112,6 +112,7 @@ class TestConfigAndUtils(unittest.TestCase):
                 duration_display_mode="milliseconds",
                 enable_animations=False,
                 show_session_timer=False,
+                idle_auto_clear_seconds=20,
                 streamer_mode_enabled=True,
                 streamer_target_exe=r"  C:\Games\pso2_bin\pso2.exe  ",
             )
@@ -121,19 +122,22 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertEqual(loaded.duration_display_mode, "milliseconds")
             self.assertFalse(loaded.enable_animations)
             self.assertFalse(loaded.show_session_timer)
+            self.assertEqual(loaded.idle_auto_clear_seconds, 20)
             self.assertTrue(loaded.streamer_mode_enabled)
             self.assertEqual(loaded.streamer_target_exe, r"C:\Games\pso2_bin\pso2.exe")
 
-        # 不正な duration_display_mode や FPS 範囲外は安全にクランプされる
-        bad = OverlayConfig(fps_base=9999, duration_display_mode="unknown")
+        # 不正な duration_display_mode や FPS / 自動クリア秒数範囲外は安全にクランプされる
+        bad = OverlayConfig(fps_base=9999, duration_display_mode="unknown", idle_auto_clear_seconds=999)
         bad.clamp()
         self.assertEqual(bad.fps_base, 240)
         self.assertEqual(bad.duration_display_mode, "frames")
+        self.assertEqual(bad.idle_auto_clear_seconds, 300)
 
-        low = OverlayConfig(fps_base=1, duration_display_mode="seconds")
+        low = OverlayConfig(fps_base=1, duration_display_mode="seconds", idle_auto_clear_seconds=-10)
         low.clamp()
         self.assertEqual(low.fps_base, 30)
         self.assertEqual(low.duration_display_mode, "seconds")
+        self.assertEqual(low.idle_auto_clear_seconds, 0)
 
     def test_broken_config_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
