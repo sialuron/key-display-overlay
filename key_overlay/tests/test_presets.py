@@ -209,6 +209,94 @@ class TestPresets(unittest.TestCase):
         )
         self.assertFalse(engine.is_back_palette_active())
 
+    def test_multi_weapon_tabs_and_switch_keys(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+        from key_overlay.models import DeviceType, InputAction, InputEvent
+        from key_overlay.presets import MAX_WEAPONS, WeaponPalette
+
+        # 7 個渡しても最大 6 武器に制限される
+        preset = ActionPreset(
+            preset_id="hunter_multi",
+            name="ハンター複数武器",
+            switch_keys=["R"],
+            weapons=[
+                WeaponPalette(
+                    name="ソード",
+                    bindings={"LMB": "ソード通常", "MB4": "スパイラルエッジ"},
+                    back_bindings={"LMB": "ソード裏PA"},
+                    switch_keys=["1"],
+                ),
+                WeaponPalette(
+                    name="ワイヤードランス",
+                    bindings={"LMB": "ワイヤー通常", "MB4": "ヴェイパー"},
+                    back_bindings={"LMB": "ワイヤー裏PA"},
+                    switch_keys=["2"],
+                ),
+                WeaponPalette(name="パルチザン", bindings={"LMB": "パルチ通常"}, switch_keys=["3"]),
+                WeaponPalette(name="武器4"),
+                WeaponPalette(name="武器5"),
+                WeaponPalette(name="武器6"),
+                WeaponPalette(name="武器7_無視される"),
+            ],
+        )
+        self.assertEqual(len(preset.weapons), MAX_WEAPONS)
+        self.assertEqual(preset.normalized_weapon_switch_map, {"KEY_1": 0, "KEY_2": 1, "KEY_3": 2})
+
+        # 保存・再読み込みで武器タブと switch_keys が保持される
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = PresetManager(Path(tmp))
+            mgr.save_preset(preset)
+            mgr.reload()
+            loaded = mgr.get("hunter_multi")
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual([w.name for w in loaded.weapons[:3]], ["ソード", "ワイヤードランス", "パルチザン"])
+            self.assertEqual(loaded.normalized_weapon_switch_map, {"KEY_1": 0, "KEY_2": 1, "KEY_3": 2})
+
+        # KeyHistoryEngine と連動し、武器切替キーでアクティブ武器と表示キーワードが切り替わる
+        engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=0))
+        engine.set_back_palette_config(preset.normalized_switch_codes, preset.back_palette_mode)
+        engine.set_weapon_palette_config(len(preset.weapons), preset.normalized_weapon_switch_map)
+        self.assertEqual(engine.active_weapon_index, 0)
+
+        # 武器1（ソード）で LMB を押して離す
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.RELEASE, KeyCategory.MOUSE, 1.05)
+        )
+        self.assertEqual(engine.entries[0].weapon_index, 0)
+        self.assertEqual(
+            preset.resolve_for_badges(engine.entries[0].badges, weapon_index=engine.entries[0].weapon_index),
+            "ソード通常",
+        )
+
+        # キー 2 を押すと武器2（ワイヤードランス）へ切替
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.PRESS, KeyCategory.ACTION, 1.1)
+        )
+        self.assertEqual(engine.active_weapon_index, 1)
+        self.assertEqual(
+            preset.resolve_for_badges(engine.entries[0].badges, weapon_index=engine.entries[0].weapon_index),
+            "武器切替: ワイヤードランス",
+        )
+
+        # 武器2 で LMB -> ワイヤー通常、過去のソード行は「ソード通常」のまま保持
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.2)
+        )
+        self.assertEqual(engine.entries[0].weapon_index, 1)
+        self.assertEqual(
+            preset.resolve_for_badges(engine.entries[0].badges, weapon_index=engine.entries[0].weapon_index),
+            "ワイヤー通常",
+        )
+        self.assertEqual(
+            preset.resolve_for_badges(engine.entries[-1].badges, weapon_index=engine.entries[-1].weapon_index),
+            "ソード通常",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

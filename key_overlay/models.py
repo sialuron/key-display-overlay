@@ -95,6 +95,7 @@ class HistoryEntry:
     active_codes: set[str] = field(default_factory=set)
     is_instant_only: bool = False
     is_back_palette: bool = False
+    weapon_index: int = 0
 
     def duration_seconds(self, now: float) -> float:
         """この入力の継続時間（秒）を返す。"""

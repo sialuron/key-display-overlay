@@ -721,8 +721,13 @@ class KeyOverlayWindow(QWidget):
                 self._active_preset.normalized_switch_codes,
                 self._active_preset.back_palette_mode,
             )
+            self.engine.set_weapon_palette_config(
+                len(self._active_preset.weapons),
+                self._active_preset.normalized_weapon_switch_map,
+            )
         else:
             self.engine.set_back_palette_config(set())
+            self.engine.set_weapon_palette_config(1, {})
 
     def _select_preset(self, preset_id: str) -> None:
         self.config.active_preset = preset_id
@@ -896,6 +901,7 @@ class KeyOverlayWindow(QWidget):
                         ev.code,
                         ev.label,
                         is_back_palette=self.engine.is_back_palette_active(),
+                        weapon_index=self.engine.active_weapon_index,
                     )
                     if self._active_preset is not None
                     else ""
@@ -1546,6 +1552,25 @@ class KeyOverlayWindow(QWidget):
             )
             return top_y + bar_h + 6
 
+        # 複数武器タブがある場合は現在アクティブな武器名バッジを表示
+        if self._active_preset is not None and len(self._active_preset.weapons) > 1:
+            w_name = self._active_preset.get_weapon_name(self.engine.active_weapon_index)
+            w_fm = QFontMetrics(self._font_small_bold)
+            avail_w = max(24, min(92, max_x - x - 36))
+            elided_w = w_fm.elidedText(w_name, Qt.TextElideMode.ElideRight, max(16, avail_w - 10))
+            pill_w = min(avail_w, w_fm.horizontalAdvance(elided_w) + 12)
+            if x + pill_w < max_x - 8:
+                w_rect = QRectF(x, top_y + 4, pill_w, bar_h - 8)
+                w_path = QPainterPath()
+                w_path.addRoundedRect(w_rect, 4, 4)
+                painter.fillPath(w_path, QColor(14, 116, 144, 225))
+                painter.setPen(QPen(QColor("#67E8F9"), 1.0))
+                painter.drawPath(w_path)
+                painter.setFont(self._font_small_bold)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.drawText(w_rect, Qt.AlignmentFlag.AlignCenter, elided_w)
+                x += int(pill_w) + 5
+
         # 裏パレット有効中は紫色の「裏」インジケーターを表示
         if self.engine.is_back_palette_active():
             back_rect = QRectF(x, top_y + 4, 24, bar_h - 8)
@@ -1701,11 +1726,12 @@ class KeyOverlayWindow(QWidget):
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
             x += dir_w + 6
 
-        # 3. プリセットのアクションキーワード（ログの一番右側に表示・表/裏対応）を先に幅計算
+        # 3. プリセットのアクションキーワード（ログの一番右側に表示・武器タブ＆表/裏対応）を先に幅計算
         keyword_text, used_back_kw = (
             self._active_preset.resolve_for_badges_detail(
                 entry.badges,
                 is_back_palette=entry.is_back_palette,
+                weapon_index=entry.weapon_index,
             )
             if self._active_preset is not None
             else ("", False)

@@ -1,4 +1,4 @@
-"""プリセット（キー → 表／裏パレットアクションキーワード）を GUI から作成・編集するダイアログ。"""
+"""プリセット（最大 6 武器タブ・キー → 表／裏パレットアクションキーワード・武器切替）を GUI から作成・編集するダイアログ。"""
 
 from __future__ import annotations
 
@@ -17,21 +17,26 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
 )
 
 from ..presets import (
     BACK_PALETTE_MODE_HOLD,
     BACK_PALETTE_MODE_TOGGLE,
+    MAX_WEAPONS,
     ActionPreset,
     PresetManager,
+    WeaponPalette,
     normalize_key_token,
     sanitize_preset_id,
 )
 
+_FIXED_COL_COUNT = 4  # 0:キー, 1:表KW, 2:裏KW, 3:裏切替
+
 
 class PresetEditorDialog(QDialog):
-    """特定キー／同時押しに対する表・裏パレットの表示キーワードおよび切替ボタンを編集するダイアログ。"""
+    """武器タブごと（最大 6 武器）の表・裏パレットキーワードおよび裏切替・武器切替キーを編集するダイアログ。"""
 
     def __init__(
         self,
@@ -43,10 +48,11 @@ class PresetEditorDialog(QDialog):
         self._manager = preset_manager
         self.selected_preset_id: str = active_preset_id
         self._current_preset_id: str | None = None
+        self._updating_checks: bool = False
 
-        self.setWindowTitle("プリセット編集（キー → アクションキーワード / 裏パレット対応）")
+        self.setWindowTitle("プリセット編集（武器タブ・表／裏パレット・武器切替対応）")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.resize(700, 520)
+        self.resize(860, 580)
 
         self._build_ui()
         self._reload_combo(select_id=active_preset_id)
@@ -96,29 +102,43 @@ class PresetEditorDialog(QDialog):
         mode_row.addStretch(1)
         root.addLayout(mode_row)
 
+        # 武器タブ管理バー（最大 6 武器）
+        weapon_bar = QHBoxLayout()
+        weapon_bar.addWidget(QLabel("武器タブ:"))
+
+        self._btn_add_weapon = QPushButton("＋ 武器タブ追加")
+        self._btn_add_weapon.clicked.connect(self._on_add_weapon_tab)
+        weapon_bar.addWidget(self._btn_add_weapon)
+
+        self._btn_rename_weapon = QPushButton("武器名を変更")
+        self._btn_rename_weapon.clicked.connect(self._on_rename_weapon_tab)
+        weapon_bar.addWidget(self._btn_rename_weapon)
+
+        self._btn_del_weapon = QPushButton("選択タブを削除")
+        self._btn_del_weapon.clicked.connect(self._on_delete_weapon_tab)
+        weapon_bar.addWidget(self._btn_del_weapon)
+
+        weapon_bar.addStretch(1)
+        self._weapon_count_label = QLabel(f"1 / {MAX_WEAPONS}")
+        self._weapon_count_label.setStyleSheet("color: #0369A1; font-weight: bold;")
+        weapon_bar.addWidget(self._weapon_count_label)
+        root.addLayout(weapon_bar)
+
         # ヒント
         hint = QLabel(
-            "キー表記例: LMB / RMB / MMB / MB4 / MB5 / Wheel↑ / Shift / R / Space / 同時押し: Shift+LMB\n"
-            "※「裏切替」にチェックを入れたキーで裏パレットへ切り替わります（裏欄が空のキーは表キーワードを表示）。"
+            "キー表記例: LMB / RMB / MMB / MB4 / MB5 / Wheel↑ / Shift / R / 1〜6 / 同時押し: Shift+LMB\n"
+            "※「→武器名」にチェックを入れたキーを押すと、その武器タブへ切り替わりログ表示も切り替わります（タブのダブルクリックでも武器名変更可）。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #64748B; font-size: 11px;")
         root.addWidget(hint)
 
-        # 4 列テーブル: キー / 表キーワード / 裏パレットキーワード / 裏切替チェックボックス
-        self._table = QTableWidget(0, 4)
-        self._table.setHorizontalHeaderLabels(
-            ["キー / 同時押し", "表キーワード", "裏パレットキーワード", "裏切替"]
-        )
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        root.addWidget(self._table, 1)
+        # 武器タブ QTabWidget（各タブに QTableWidget を格納）
+        self._weapon_tabs = QTabWidget()
+        self._weapon_tabs.tabBarDoubleClicked.connect(self._on_rename_weapon_tab_at)
+        root.addWidget(self._weapon_tabs, 1)
 
-        # 行追加・削除ボタン
+        # 行追加・削除ボタン（現在選択中の武器タブに対して操作）
         row_ops = QHBoxLayout()
         btn_add_row = QPushButton("＋ 行を追加")
         btn_add_row.clicked.connect(self._on_add_row)
@@ -144,7 +164,7 @@ class PresetEditorDialog(QDialog):
         root.addLayout(bottom)
 
     @staticmethod
-    def _create_switch_checkbox_item(*, checked: bool) -> QTableWidgetItem:
+    def _create_checkbox_item(*, checked: bool, tooltip: str) -> QTableWidgetItem:
         item = QTableWidgetItem("")
         item.setFlags(
             Qt.ItemFlag.ItemIsUserCheckable
@@ -153,8 +173,70 @@ class PresetEditorDialog(QDialog):
         )
         item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        item.setToolTip("チェックすると、このキーが裏パレット切替ボタンとして機能します")
+        item.setToolTip(tooltip)
         return item
+
+    def _get_weapon_names(self) -> list[str]:
+        return [self._weapon_tabs.tabText(i) for i in range(self._weapon_tabs.count())]
+
+    def _create_weapon_table(self, weapon_names: list[str]) -> QTableWidget:
+        col_count = _FIXED_COL_COUNT + len(weapon_names)
+        table = QTableWidget(0, col_count)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.itemChanged.connect(lambda item, t=table: self._on_table_item_changed(t, item))
+        self._apply_table_headers(table, weapon_names)
+        return table
+
+    def _apply_table_headers(self, table: QTableWidget, weapon_names: list[str]) -> None:
+        headers = ["キー / 同時押し", "表キーワード", "裏パレットキーワード", "裏切替"]
+        headers.extend(f"→{wname}" for wname in weapon_names)
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        for col in range(_FIXED_COL_COUNT, len(headers)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+
+    def _refresh_all_weapon_headers_and_buttons(self) -> None:
+        weapon_names = self._get_weapon_names()
+        count = len(weapon_names)
+        for i in range(count):
+            table = self._weapon_tabs.widget(i)
+            if isinstance(table, QTableWidget):
+                self._apply_table_headers(table, weapon_names)
+        self._weapon_count_label.setText(f"{count} / {MAX_WEAPONS}")
+        self._btn_add_weapon.setEnabled(count < MAX_WEAPONS)
+        self._btn_del_weapon.setEnabled(count > 1)
+        self._btn_rename_weapon.setEnabled(count >= 1)
+
+    def _on_table_item_changed(self, table: QTableWidget, item: QTableWidgetItem) -> None:
+        """同一行内で複数の武器切替チェックボックスが同時 ON にならないよう排他制御する。"""
+        if self._updating_checks:
+            return
+        col = item.column()
+        if col < _FIXED_COL_COUNT:
+            return
+        if item.checkState() != Qt.CheckState.Checked:
+            return
+        self._updating_checks = True
+        try:
+            row = item.row()
+            for other_col in range(_FIXED_COL_COUNT, table.columnCount()):
+                if other_col == col:
+                    continue
+                other_item = table.item(row, other_col)
+                if other_item is not None and other_item.checkState() == Qt.CheckState.Checked:
+                    other_item.setCheckState(Qt.CheckState.Unchecked)
+        finally:
+            self._updating_checks = False
+
+    def _current_table(self) -> QTableWidget | None:
+        w = self._weapon_tabs.currentWidget()
+        return w if isinstance(w, QTableWidget) else None
 
     def _reload_combo(self, select_id: str | None = None) -> None:
         self._combo.blockSignals(True)
@@ -174,12 +256,93 @@ class PresetEditorDialog(QDialog):
             self._current_preset_id = None
             self._name_edit.clear()
             self._radio_hold.setChecked(True)
-            self._table.setRowCount(0)
+            self._weapon_tabs.clear()
+            self._refresh_all_weapon_headers_and_buttons()
 
     def _on_combo_changed(self, index: int) -> None:
         preset_id = self._combo.itemData(index)
         if isinstance(preset_id, str):
             self._load_preset_into_form(preset_id)
+
+    def _populate_weapon_table(
+        self,
+        table: QTableWidget,
+        weapon: WeaponPalette,
+        *,
+        weapon_names: list[str],
+        back_switch_norm: set[str],
+        weapon_switch_map: dict[str, int],
+        include_weapon_switch_rows: bool,
+    ) -> None:
+        """1 つの武器タブ用テーブルにキー行・表裏KW・チェックボックスを展開する。"""
+        single_rows: dict[str, tuple[str, str, str]] = {}
+        for k, v in weapon.bindings.items():
+            nk = normalize_key_token(k)
+            single_rows[nk] = (k, v, "")
+        for k, v in weapon.back_bindings.items():
+            nk = normalize_key_token(k)
+            if nk in single_rows:
+                raw_k, front_v, _ = single_rows[nk]
+                single_rows[nk] = (raw_k, front_v, v)
+            else:
+                single_rows[nk] = (k, "", v)
+
+        # この武器自身への切替キー（および裏切替キー）がテーブルに無ければ行として表示
+        for k in weapon.switch_keys:
+            nk = normalize_key_token(k)
+            if nk and nk not in single_rows:
+                single_rows[nk] = (k, "", "")
+
+        if include_weapon_switch_rows:
+            for norm_k, _target_idx in weapon_switch_map.items():
+                if norm_k not in single_rows:
+                    single_rows[norm_k] = (norm_k, "", "")
+
+        combo_rows: dict[str, tuple[str, str, str]] = {}
+        for k, v in weapon.combos.items():
+            ck = k.strip().upper()
+            combo_rows[ck] = (k, v, "")
+        for k, v in weapon.back_combos.items():
+            ck = k.strip().upper()
+            if ck in combo_rows:
+                raw_k, front_v, _ = combo_rows[ck]
+                combo_rows[ck] = (raw_k, front_v, v)
+            else:
+                combo_rows[ck] = (k, "", v)
+
+        all_rows = list(single_rows.values()) + list(combo_rows.values())
+        self._updating_checks = True
+        try:
+            table.setRowCount(len(all_rows))
+            for r, (key_expr, front_kw, back_kw) in enumerate(all_rows):
+                table.setItem(r, 0, QTableWidgetItem(key_expr))
+                table.setItem(r, 1, QTableWidgetItem(front_kw))
+                table.setItem(r, 2, QTableWidgetItem(back_kw))
+
+                is_combo = "+" in key_expr
+                norm_k = normalize_key_token(key_expr) if not is_combo else ""
+                is_back_sw = bool(norm_k and norm_k in back_switch_norm)
+                table.setItem(
+                    r,
+                    3,
+                    self._create_checkbox_item(
+                        checked=is_back_sw,
+                        tooltip="チェックすると、このキーが裏パレット切替ボタンとして機能します",
+                    ),
+                )
+
+                target_weapon_idx = weapon_switch_map.get(norm_k, -1) if norm_k else -1
+                for w_idx, w_name in enumerate(weapon_names):
+                    table.setItem(
+                        r,
+                        _FIXED_COL_COUNT + w_idx,
+                        self._create_checkbox_item(
+                            checked=(target_weapon_idx == w_idx),
+                            tooltip=f"チェックすると、このキーを押したときに「{w_name}」タブへ切り替わります",
+                        ),
+                    )
+        finally:
+            self._updating_checks = False
 
     def _load_preset_into_form(self, preset_id: str) -> None:
         preset = self._manager.get(preset_id)
@@ -193,45 +356,140 @@ class PresetEditorDialog(QDialog):
         else:
             self._radio_hold.setChecked(True)
 
-        switch_norm_set = preset.normalized_switch_codes
+        weapons = preset.weapons[:MAX_WEAPONS] or [WeaponPalette(name="武器1")]
+        weapon_names = [w.name for w in weapons]
+        back_switch_norm = preset.normalized_switch_codes
+        weapon_switch_map = preset.normalized_weapon_switch_map
 
-        # 単体キーを表・裏・切替キーすべて統合して重複なく並べる
-        single_rows: dict[str, tuple[str, str, str, bool]] = {}
-        for k, v in preset.bindings.items():
-            nk = normalize_key_token(k)
-            single_rows[nk] = (k, v, "", nk in switch_norm_set)
-        for k, v in preset.back_bindings.items():
-            nk = normalize_key_token(k)
-            if nk in single_rows:
-                raw_k, front_v, _, is_sw = single_rows[nk]
-                single_rows[nk] = (raw_k, front_v, v, is_sw)
-            else:
-                single_rows[nk] = (k, "", v, nk in switch_norm_set)
-        for k in preset.switch_keys:
-            nk = normalize_key_token(k)
-            if nk and nk not in single_rows:
-                single_rows[nk] = (k, "", "", True)
+        self._weapon_tabs.clear()
+        for w_idx, weapon in enumerate(weapons):
+            table = self._create_weapon_table(weapon_names)
+            self._populate_weapon_table(
+                table,
+                weapon,
+                weapon_names=weapon_names,
+                back_switch_norm=back_switch_norm,
+                weapon_switch_map=weapon_switch_map,
+                include_weapon_switch_rows=(w_idx == 0),
+            )
+            self._weapon_tabs.addTab(table, weapon.name)
 
-        # 同時押しコンボを表・裏統合
-        combo_rows: dict[str, tuple[str, str, str, bool]] = {}
-        for k, v in preset.combos.items():
-            ck = k.strip().upper()
-            combo_rows[ck] = (k, v, "", False)
-        for k, v in preset.back_combos.items():
-            ck = k.strip().upper()
-            if ck in combo_rows:
-                raw_k, front_v, _, _ = combo_rows[ck]
-                combo_rows[ck] = (raw_k, front_v, v, False)
-            else:
-                combo_rows[ck] = (k, "", v, False)
+        self._refresh_all_weapon_headers_and_buttons()
 
-        all_rows = list(single_rows.values()) + list(combo_rows.values())
-        self._table.setRowCount(len(all_rows))
-        for r, (key_expr, front_kw, back_kw, is_switch) in enumerate(all_rows):
-            self._table.setItem(r, 0, QTableWidgetItem(key_expr))
-            self._table.setItem(r, 1, QTableWidgetItem(front_kw))
-            self._table.setItem(r, 2, QTableWidgetItem(back_kw))
-            self._table.setItem(r, 3, self._create_switch_checkbox_item(checked=is_switch))
+    def _on_add_weapon_tab(self) -> None:
+        count = self._weapon_tabs.count()
+        if count >= MAX_WEAPONS:
+            QMessageBox.information(
+                self,
+                "武器タブ上限",
+                f"PSO2:NGS の武器パレットに合わせて、登録できる武器タブは最大 {MAX_WEAPONS} 個までです。",
+            )
+            return
+
+        default_name = f"武器{count + 1}"
+        name, ok = QInputDialog.getText(
+            self,
+            "武器タブを追加",
+            "新しい武器名（タブ名）を入力してください:",
+            text=default_name,
+        )
+        if not ok or not name.strip():
+            return
+        new_name = name.strip()
+
+        # 既存タブのテーブル末尾に新しい武器切替チェックボックス列を追加
+        new_col_idx = _FIXED_COL_COUNT + count
+        self._updating_checks = True
+        try:
+            for i in range(count):
+                t = self._weapon_tabs.widget(i)
+                if isinstance(t, QTableWidget):
+                    t.insertColumn(new_col_idx)
+                    for r in range(t.rowCount()):
+                        t.setItem(
+                            r,
+                            new_col_idx,
+                            self._create_checkbox_item(
+                                checked=False,
+                                tooltip=f"チェックすると、このキーを押したときに「{new_name}」タブへ切り替わります",
+                            ),
+                        )
+        finally:
+            self._updating_checks = False
+
+        weapon_names = self._get_weapon_names() + [new_name]
+        new_table = self._create_weapon_table(weapon_names)
+        # 基本的な操作キーを初期行として入れて編集しやすくする
+        starter = WeaponPalette(
+            name=new_name,
+            bindings={
+                "MOUSE_LMB": "通常攻撃",
+                "MOUSE_RMB": "武器アクション",
+                "MOUSE_MB4": "PA1",
+                "MOUSE_MB5": "PA2",
+            },
+            back_bindings={
+                "MOUSE_LMB": "PA3（裏）",
+                "MOUSE_RMB": "PA4（裏）",
+            },
+        )
+        self._populate_weapon_table(
+            new_table,
+            starter,
+            weapon_names=weapon_names,
+            back_switch_norm=set(),
+            weapon_switch_map={},
+            include_weapon_switch_rows=False,
+        )
+        new_idx = self._weapon_tabs.addTab(new_table, new_name)
+        self._weapon_tabs.setCurrentIndex(new_idx)
+        self._refresh_all_weapon_headers_and_buttons()
+
+    def _on_rename_weapon_tab(self) -> None:
+        idx = self._weapon_tabs.currentIndex()
+        if idx >= 0:
+            self._on_rename_weapon_tab_at(idx)
+
+    def _on_rename_weapon_tab_at(self, idx: int) -> None:
+        if idx < 0 or idx >= self._weapon_tabs.count():
+            return
+        current_name = self._weapon_tabs.tabText(idx)
+        new_name, ok = QInputDialog.getText(
+            self,
+            "武器名を変更",
+            "新しい武器名（タブ名）:",
+            text=current_name,
+        )
+        if not ok or not new_name.strip():
+            return
+        self._weapon_tabs.setTabText(idx, new_name.strip())
+        self._refresh_all_weapon_headers_and_buttons()
+
+    def _on_delete_weapon_tab(self) -> None:
+        count = self._weapon_tabs.count()
+        if count <= 1:
+            return
+        idx = self._weapon_tabs.currentIndex()
+        if idx < 0:
+            return
+        w_name = self._weapon_tabs.tabText(idx)
+        ans = QMessageBox.question(
+            self,
+            "武器タブを削除",
+            f"武器タブ「{w_name}」を削除しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        # タブを削除し、残りの全タブのテーブルから該当武器の切替列も削除
+        self._weapon_tabs.removeTab(idx)
+        remove_col = _FIXED_COL_COUNT + idx
+        for i in range(self._weapon_tabs.count()):
+            t = self._weapon_tabs.widget(i)
+            if isinstance(t, QTableWidget) and remove_col < t.columnCount():
+                t.removeColumn(remove_col)
+        self._refresh_all_weapon_headers_and_buttons()
 
     def _collect_form_to_preset(self, preset_id: str) -> ActionPreset:
         existing = self._manager.get(preset_id)
@@ -243,53 +501,85 @@ class PresetEditorDialog(QDialog):
             else BACK_PALETTE_MODE_HOLD
         )
 
-        bindings: dict[str, str] = {}
-        back_bindings: dict[str, str] = {}
-        combos: dict[str, str] = {}
-        back_combos: dict[str, str] = {}
-        switch_keys: list[str] = []
-        seen_switch_norm: set[str] = set()
+        weapon_count = self._weapon_tabs.count()
+        weapon_switch_lists: list[list[str]] = [[] for _ in range(weapon_count)]
+        seen_weapon_switch_norm: list[set[str]] = [set() for _ in range(weapon_count)]
+        back_switch_keys: list[str] = []
+        seen_back_switch_norm: set[str] = set()
 
-        for r in range(self._table.rowCount()):
-            key_item = self._table.item(r, 0)
-            front_item = self._table.item(r, 1)
-            back_item = self._table.item(r, 2)
-            sw_item = self._table.item(r, 3)
+        weapons: list[WeaponPalette] = []
+        for tab_idx in range(weapon_count):
+            w_name = self._weapon_tabs.tabText(tab_idx).strip() or f"武器{tab_idx + 1}"
+            table = self._weapon_tabs.widget(tab_idx)
+            bindings: dict[str, str] = {}
+            back_bindings: dict[str, str] = {}
+            combos: dict[str, str] = {}
+            back_combos: dict[str, str] = {}
 
-            key_expr = key_item.text().strip() if key_item else ""
-            front_kw = front_item.text().strip() if front_item else ""
-            back_kw = back_item.text().strip() if back_item else ""
-            is_switch = bool(sw_item and sw_item.checkState() == Qt.CheckState.Checked)
+            if isinstance(table, QTableWidget):
+                for r in range(table.rowCount()):
+                    key_item = table.item(r, 0)
+                    front_item = table.item(r, 1)
+                    back_item = table.item(r, 2)
+                    sw_item = table.item(r, 3)
 
-            if not key_expr:
-                continue
+                    key_expr = key_item.text().strip() if key_item else ""
+                    front_kw = front_item.text().strip() if front_item else ""
+                    back_kw = back_item.text().strip() if back_item else ""
+                    is_back_sw = bool(sw_item and sw_item.checkState() == Qt.CheckState.Checked)
 
-            if "+" in key_expr:
-                if front_kw:
-                    combos[key_expr] = front_kw
-                if back_kw:
-                    back_combos[key_expr] = back_kw
-            else:
-                if front_kw:
-                    bindings[key_expr] = front_kw
-                if back_kw:
-                    back_bindings[key_expr] = back_kw
-                if is_switch:
-                    norm = normalize_key_token(key_expr)
-                    if norm and norm not in seen_switch_norm:
-                        switch_keys.append(key_expr)
-                        seen_switch_norm.add(norm)
+                    if not key_expr:
+                        continue
+
+                    if "+" in key_expr:
+                        if front_kw:
+                            combos[key_expr] = front_kw
+                        if back_kw:
+                            back_combos[key_expr] = back_kw
+                    else:
+                        if front_kw:
+                            bindings[key_expr] = front_kw
+                        if back_kw:
+                            back_bindings[key_expr] = back_kw
+                        norm = normalize_key_token(key_expr)
+                        if is_back_sw and norm and norm not in seen_back_switch_norm:
+                            back_switch_keys.append(key_expr)
+                            seen_back_switch_norm.add(norm)
+                        # 可変の武器切替チェックボックス列を収集
+                        for w_col in range(weapon_count):
+                            w_item = table.item(r, _FIXED_COL_COUNT + w_col)
+                            if (
+                                w_item is not None
+                                and w_item.checkState() == Qt.CheckState.Checked
+                                and norm
+                                and norm not in seen_weapon_switch_norm[w_col]
+                            ):
+                                weapon_switch_lists[w_col].append(key_expr)
+                                seen_weapon_switch_norm[w_col].add(norm)
+
+            weapons.append(
+                WeaponPalette(
+                    name=w_name,
+                    bindings=bindings,
+                    back_bindings=back_bindings,
+                    combos=combos,
+                    back_combos=back_combos,
+                )
+            )
+
+        for w_idx, w_palette in enumerate(weapons):
+            w_palette.switch_keys = weapon_switch_lists[w_idx]
+
+        if not weapons:
+            weapons = [WeaponPalette(name="武器1")]
 
         return ActionPreset(
             preset_id=preset_id,
             name=name,
             description=description,
-            bindings=bindings,
-            back_bindings=back_bindings,
-            combos=combos,
-            back_combos=back_combos,
-            switch_keys=switch_keys,
+            switch_keys=back_switch_keys,
             back_palette_mode=mode,
+            weapons=weapons,
         )
 
     def _allocate_unique_id(self, base_name: str) -> str:
@@ -309,10 +599,15 @@ class PresetEditorDialog(QDialog):
         preset = ActionPreset(
             preset_id=preset_id,
             name=name.strip(),
-            bindings={"LMB": "通常攻撃", "R": "裏パレット切替"},
-            back_bindings={"LMB": "PA3（裏）"},
             switch_keys=["R"],
             back_palette_mode=BACK_PALETTE_MODE_HOLD,
+            weapons=[
+                WeaponPalette(
+                    name="武器1",
+                    bindings={"LMB": "通常攻撃", "R": "裏パレット切替"},
+                    back_bindings={"LMB": "PA3（裏）"},
+                )
+            ],
         )
         self._manager.save_preset(preset)
         self._reload_combo(select_id=preset_id)
@@ -326,16 +621,24 @@ class PresetEditorDialog(QDialog):
         if not ok or not name.strip():
             return
         new_id = self._allocate_unique_id(name)
+        copied_weapons = [
+            WeaponPalette(
+                name=w.name,
+                bindings=dict(w.bindings),
+                back_bindings=dict(w.back_bindings),
+                combos=dict(w.combos),
+                back_combos=dict(w.back_combos),
+                switch_keys=list(w.switch_keys),
+            )
+            for w in current.weapons
+        ]
         copied = ActionPreset(
             preset_id=new_id,
             name=name.strip(),
             description=current.description,
-            bindings=dict(current.bindings),
-            back_bindings=dict(current.back_bindings),
-            combos=dict(current.combos),
-            back_combos=dict(current.back_combos),
             switch_keys=list(current.switch_keys),
             back_palette_mode=current.back_palette_mode,
+            weapons=copied_weapons,
         )
         self._manager.save_preset(copied)
         self._reload_combo(select_id=new_id)
@@ -357,42 +660,76 @@ class PresetEditorDialog(QDialog):
         self._reload_combo()
 
     def _on_add_row(self) -> None:
-        row = self._table.rowCount()
-        self._table.insertRow(row)
-        self._table.setItem(row, 0, QTableWidgetItem(""))
-        self._table.setItem(row, 1, QTableWidgetItem(""))
-        self._table.setItem(row, 2, QTableWidgetItem(""))
-        self._table.setItem(row, 3, self._create_switch_checkbox_item(checked=False))
-        self._table.setCurrentCell(row, 0)
-        self._table.editItem(self._table.item(row, 0))
+        table = self._current_table()
+        if table is None:
+            return
+        weapon_names = self._get_weapon_names()
+        row = table.rowCount()
+        self._updating_checks = True
+        try:
+            table.insertRow(row)
+            table.setItem(row, 0, QTableWidgetItem(""))
+            table.setItem(row, 1, QTableWidgetItem(""))
+            table.setItem(row, 2, QTableWidgetItem(""))
+            table.setItem(
+                row,
+                3,
+                self._create_checkbox_item(
+                    checked=False,
+                    tooltip="チェックすると、このキーが裏パレット切替ボタンとして機能します",
+                ),
+            )
+            for w_idx, w_name in enumerate(weapon_names):
+                table.setItem(
+                    row,
+                    _FIXED_COL_COUNT + w_idx,
+                    self._create_checkbox_item(
+                        checked=False,
+                        tooltip=f"チェックすると、このキーを押したときに「{w_name}」タブへ切り替わります",
+                    ),
+                )
+        finally:
+            self._updating_checks = False
+        table.setCurrentCell(row, 0)
+        table.editItem(table.item(row, 0))
 
     def _on_remove_row(self) -> None:
-        rows = sorted({idx.row() for idx in self._table.selectedIndexes()}, reverse=True)
+        table = self._current_table()
+        if table is None:
+            return
+        rows = sorted({idx.row() for idx in table.selectedIndexes()}, reverse=True)
         for r in rows:
-            self._table.removeRow(r)
+            table.removeRow(r)
 
     def _find_duplicate_keys(self) -> list[str]:
-        """テーブル内で正規化後に重複しているキー表記を検出して返す。"""
-        seen: dict[str, str] = {}
+        """各武器タブ内で正規化後に重複しているキー表記を検出して返す。"""
         duplicates: list[str] = []
-        for r in range(self._table.rowCount()):
-            key_item = self._table.item(r, 0)
-            key_expr = key_item.text().strip() if key_item else ""
-            if not key_expr:
+        for tab_idx in range(self._weapon_tabs.count()):
+            table = self._weapon_tabs.widget(tab_idx)
+            if not isinstance(table, QTableWidget):
                 continue
-            if "+" in key_expr:
-                parts = sorted(
-                    p for p in (normalize_key_token(t) for t in key_expr.split("+")) if p
-                )
-                norm_key = "+".join(parts)
-            else:
-                norm_key = normalize_key_token(key_expr)
-            if not norm_key:
-                continue
-            if norm_key in seen and key_expr not in duplicates:
-                duplicates.append(f"{seen[norm_key]} / {key_expr}")
-            else:
-                seen[norm_key] = key_expr
+            w_name = self._weapon_tabs.tabText(tab_idx)
+            seen: dict[str, str] = {}
+            for r in range(table.rowCount()):
+                key_item = table.item(r, 0)
+                key_expr = key_item.text().strip() if key_item else ""
+                if not key_expr:
+                    continue
+                if "+" in key_expr:
+                    parts = sorted(
+                        p for p in (normalize_key_token(t) for t in key_expr.split("+")) if p
+                    )
+                    norm_key = "+".join(parts)
+                else:
+                    norm_key = normalize_key_token(key_expr)
+                if not norm_key:
+                    continue
+                if norm_key in seen:
+                    msg = f"[{w_name}] {seen[norm_key]} / {key_expr}"
+                    if msg not in duplicates:
+                        duplicates.append(msg)
+                else:
+                    seen[norm_key] = key_expr
         return duplicates
 
     def _on_save_and_accept(self) -> None:

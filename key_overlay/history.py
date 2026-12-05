@@ -41,11 +41,19 @@ class KeyHistoryEngine:
         self._switch_codes: set[str] = set()
         self._back_palette_mode: str = BACK_PALETTE_MODE_HOLD
         self._back_palette_toggled: bool = False
+        self._weapon_count: int = 1
+        self._active_weapon_index: int = 0
+        self._weapon_switch_map: dict[str, int] = {}
 
     @property
     def entries(self) -> list[HistoryEntry]:
         """最新を先頭 (index 0) とした履歴エントリのリストを返す。"""
         return list(self._entries)
+
+    @property
+    def active_weapon_index(self) -> int:
+        """現在アクティブな武器タブのインデックス (0..5) を返す。"""
+        return self._active_weapon_index
 
     def set_back_palette_config(self, switch_codes: set[str], mode: str = BACK_PALETTE_MODE_HOLD) -> None:
         """裏パレット切替ボタン集合と切替方式（hold / toggle）を設定する。"""
@@ -55,6 +63,25 @@ class KeyHistoryEngine:
         )
         if not self._switch_codes or self._back_palette_mode == BACK_PALETTE_MODE_HOLD:
             self._back_palette_toggled = False
+
+    def set_weapon_palette_config(
+        self,
+        weapon_count: int,
+        switch_map: dict[str, int],
+    ) -> None:
+        """武器タブ数と、武器切替キー（正規化コード → 武器インデックス）を設定する。"""
+        self._weapon_count = max(1, int(weapon_count))
+        self._weapon_switch_map = {
+            normalize_key_token(code): int(idx)
+            for code, idx in switch_map.items()
+            if normalize_key_token(code) and 0 <= int(idx) < self._weapon_count
+        }
+        if self._active_weapon_index >= self._weapon_count:
+            self._active_weapon_index = 0
+
+    def set_active_weapon_index(self, weapon_index: int) -> None:
+        if 0 <= weapon_index < self._weapon_count:
+            self._active_weapon_index = weapon_index
 
     def is_back_palette_active(self) -> bool:
         """現在裏パレットが有効かどうかを返す。"""
@@ -151,9 +178,14 @@ class KeyHistoryEngine:
 
         self._pressed[event.code] = event
 
-        is_switch_key = normalize_key_token(event.code) in self._switch_codes
+        norm_code = normalize_key_token(event.code)
+        is_switch_key = norm_code in self._switch_codes
         if is_switch_key and self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
             self._back_palette_toggled = not self._back_palette_toggled
+
+        is_weapon_switch = norm_code in self._weapon_switch_map
+        if is_weapon_switch:
+            self._active_weapon_index = self._weapon_switch_map[norm_code]
 
         if self.config.wasd_as_direction and event.code in WASD_CODES:
             return self._handle_wasd_change(event.timestamp, is_press=True)
@@ -168,9 +200,8 @@ class KeyHistoryEngine:
         active_back = self.is_back_palette_active()
 
         # 同時押しマージ判定：
-        # 切替ボタン自身の押下は直前の表アクション行と混ぜない（誤って裏扱いになるのを防止）。
-        # 逆に切替ボタンの直後にアクションキーを押した場合はマージして裏パレット行へ昇格する。
-        if self._entries and not is_switch_key:
+        # 裏切替キー・武器切替キー自身の押下は直前の行と混ぜない。
+        if self._entries and not is_switch_key and not is_weapon_switch:
             latest = self._entries[0]
             elapsed_ms = (event.timestamp - latest.started_at) * 1000.0
             already_in_row = any(b.code == event.code for b in latest.badges)
@@ -178,6 +209,7 @@ class KeyHistoryEngine:
                 not latest.is_instant_only
                 and elapsed_ms <= self.config.merge_window_ms
                 and not already_in_row
+                and latest.weapon_index == self._active_weapon_index
             ):
                 latest.badges.append(badge)
                 latest.active_codes.add(event.code)
@@ -197,6 +229,7 @@ class KeyHistoryEngine:
             badges=[badge],
             active_codes={event.code},
             is_back_palette=(False if is_switch_key else active_back),
+            weapon_index=self._active_weapon_index,
         )
         self._entries.appendleft(entry)
         return True
@@ -237,6 +270,7 @@ class KeyHistoryEngine:
             active_codes=set(),
             is_instant_only=True,
             is_back_palette=self.is_back_palette_active(),
+            weapon_index=self._active_weapon_index,
         )
         self._entries.appendleft(entry)
         return True
