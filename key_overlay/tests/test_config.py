@@ -159,6 +159,10 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertFalse(loaded.big_screen_show_mouse)
             self.assertTrue(loaded.big_screen_show_gamepad)
 
+            both_cfg = OverlayConfig(big_screen_log_layout="both")
+            both_cfg.save(cfg_path)
+            self.assertEqual(OverlayConfig.load(cfg_path).big_screen_log_layout, "both")
+
             narrow = OverlayConfig(big_screen_log_width=50, big_screen_log_layout="invalid")
             narrow.clamp()
             self.assertEqual(narrow.big_screen_log_width, 300)

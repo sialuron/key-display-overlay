@@ -241,6 +241,10 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             self.assertEqual(ex + ew, screen_w)
             self.assertLess(ey + eh, hy)
 
+            # 両方表示モード時に右側縦ログと下部中央横ログが重ならないこと
+            vx, _vy, _vw, _vh = compute_big_screen_log_rect(screen_w, screen_h, 420)
+            self.assertLessEqual(hx + hw, vx)
+
 
 if __name__ == "__main__":
     unittest.main()

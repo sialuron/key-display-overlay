@@ -387,6 +387,7 @@ class KeyOverlayWindow(QWidget):
         self._theme_select_rect = QRect()
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
+        self._log_layout_both_rect = QRect()
         self._viz_toggle_rects: dict[str, QRect] = {}
         self._big_dev_actions: dict[str, QAction] = {}
         self._big_log_layout_actions: dict[str, QAction] = {}
@@ -666,7 +667,7 @@ class KeyOverlayWindow(QWidget):
             self._set_big_screen_device_visibility("gamepad", not self.config.big_screen_show_gamepad)
 
     def _set_big_screen_log_layout(self, layout: str) -> None:
-        normalized = "horizontal" if layout == "horizontal" else "vertical"
+        normalized = layout if layout in ("vertical", "horizontal", "both") else "vertical"
         if self.config.big_screen_log_layout == normalized:
             return
         self.config.big_screen_log_layout = normalized
@@ -750,6 +751,7 @@ class KeyOverlayWindow(QWidget):
         for layout_id, layout_label in (
             ("vertical", "縦読み（右側固定）"),
             ("horizontal", "横読み（下部中央）"),
+            ("both", "両方表示（右縦＋下部横）"),
         ):
             act_layout = QAction(layout_label, self)
             act_layout.setCheckable(True)
@@ -1260,6 +1262,9 @@ class KeyOverlayWindow(QWidget):
             if self._log_layout_horizontal_rect.contains(pos):
                 self._set_big_screen_log_layout("horizontal")
                 return
+            if self._log_layout_both_rect.contains(pos):
+                self._set_big_screen_log_layout("both")
+                return
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
@@ -1317,6 +1322,9 @@ class KeyOverlayWindow(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._log_layout_horizontal_rect.contains(pos):
             hovered = "layout_horizontal"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._log_layout_both_rect.contains(pos):
+            hovered = "layout_both"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             for dev_key, btn_rect in self._viz_toggle_rects.items():
@@ -1418,6 +1426,7 @@ class KeyOverlayWindow(QWidget):
                 self._theme_select_rect.translate(offset)
                 self._log_layout_vertical_rect.translate(offset)
                 self._log_layout_horizontal_rect.translate(offset)
+                self._log_layout_both_rect.translate(offset)
                 painter.restore()
             else:
                 self._clear_edit_toolbar_rects()
@@ -1476,7 +1485,10 @@ class KeyOverlayWindow(QWidget):
                 painter.setFont(self._font_banner)
                 painter.setPen(QColor(theme.text_on_accent))
                 if self.config.big_screen_mode:
-                    banner_text = "大画面調整中（縦ログ）" if banner_w >= 145 else "大画面中"
+                    if self.config.big_screen_log_layout == "both":
+                        banner_text = "大画面調整中（縦＋横）" if banner_w >= 145 else "縦＋横中"
+                    else:
+                        banner_text = "大画面調整中（縦ログ）" if banner_w >= 145 else "大画面中"
                 else:
                     banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
@@ -1491,12 +1503,13 @@ class KeyOverlayWindow(QWidget):
                 # カラーテーマ選択ツールバー（配置調整中のみ表示）
                 top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
 
-                # 大画面モード編集中のみログ配置（縦読み／横読み）切替バーを表示
+                # 大画面モード編集中のみログ配置（縦／横／両方）切替バーを表示
                 if self.config.big_screen_mode:
                     top_y = self._paint_log_layout_toolbar(painter, top_y, local_rect.width())
                 else:
                     self._log_layout_vertical_rect = QRect()
                     self._log_layout_horizontal_rect = QRect()
+                    self._log_layout_both_rect = QRect()
 
                 # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
                 if log_rect.x() != 0 or log_rect.y() != 0:
@@ -1509,6 +1522,7 @@ class KeyOverlayWindow(QWidget):
                     self._theme_select_rect.translate(offset)
                     self._log_layout_vertical_rect.translate(offset)
                     self._log_layout_horizontal_rect.translate(offset)
+                    self._log_layout_both_rect.translate(offset)
 
                 # 右下リサイズハンドル（通常モードのみ）
                 if not self.config.big_screen_mode:
@@ -1639,6 +1653,20 @@ class KeyOverlayWindow(QWidget):
             painter.restore()
             viz_right_limit = log_rect.left()
 
+            # 「両方表示」モード時は右側縦ログに加えて下部中央（赤枠位置）の横読みログも同時描画
+            if self.config.big_screen_mode and self.config.big_screen_log_layout == "both":
+                hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(
+                    full_rect.width(),
+                    full_rect.height(),
+                )
+                max_right = log_rect.left() - 6
+                if hx + hw > max_right:
+                    hw = max(160, max_right - hx)
+                if hw >= 160 and hx + hw <= log_rect.left():
+                    horiz_rect = QRect(hx, hy, hw, hh)
+                    self._paint_horizontal_log_panel(painter, horiz_rect, now)
+                    viz_right_limit = min(viz_right_limit, max(160, horiz_rect.left() - 4))
+
         # --- 大画面モード時: 画面左下のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
         if self.config.big_screen_mode and viz_right_limit > 160:
             viz_area = QRect(0, 0, viz_right_limit, full_rect.height())
@@ -1676,6 +1704,7 @@ class KeyOverlayWindow(QWidget):
         self._theme_select_rect = QRect()
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
+        self._log_layout_both_rect = QRect()
         self._hovered_btn = None
 
     def _paint_session_footer(self, painter: QPainter, rect: QRect, now: float) -> None:
@@ -1988,7 +2017,7 @@ class KeyOverlayWindow(QWidget):
         return top_y + bar_h + 6
 
     def _paint_log_layout_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
-        """大画面モード編集中のみ表示するログ配置（縦読み／横読み）切替バーを描画する。"""
+        """大画面モード編集中のみ表示するログ配置（縦／横／両方）切替バーを描画する。"""
         theme = self._theme
         bar_h = 28
         bar_rect = QRectF(8, top_y, width - 16, bar_h)
@@ -2009,18 +2038,20 @@ class KeyOverlayWindow(QWidget):
         painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "ログ配置")
         x += label_w + 4
 
-        avail_w = max(84, int(bar_rect.right()) - x - 4)
+        avail_w = max(108, int(bar_rect.right()) - x - 4)
         gap = 4
-        half_w = max(40, (avail_w - gap) // 2)
-        right_w = max(40, avail_w - gap - half_w)
+        seg_w = max(34, (avail_w - gap * 2) // 3)
+        last_w = max(34, avail_w - gap * 2 - seg_w * 2)
 
-        self._log_layout_vertical_rect = QRect(x, btn_y, half_w, btn_h)
-        self._log_layout_horizontal_rect = QRect(x + half_w + gap, btn_y, right_w, btn_h)
+        self._log_layout_vertical_rect = QRect(x, btn_y, seg_w, btn_h)
+        self._log_layout_horizontal_rect = QRect(x + seg_w + gap, btn_y, seg_w, btn_h)
+        self._log_layout_both_rect = QRect(x + (seg_w + gap) * 2, btn_y, last_w, btn_h)
 
-        is_horizontal = self.config.big_screen_log_layout == "horizontal"
+        cur_layout = self.config.big_screen_log_layout
         for rect, text, is_active, hover_key in (
-            (self._log_layout_vertical_rect, "縦読み (右)", not is_horizontal, "layout_vertical"),
-            (self._log_layout_horizontal_rect, "横読み (下)", is_horizontal, "layout_horizontal"),
+            (self._log_layout_vertical_rect, "縦 (右)", cur_layout == "vertical", "layout_vertical"),
+            (self._log_layout_horizontal_rect, "横 (下)", cur_layout == "horizontal", "layout_horizontal"),
+            (self._log_layout_both_rect, "両方", cur_layout == "both", "layout_both"),
         ):
             is_hover = self._hovered_btn == hover_key
             btn_path = QPainterPath()
