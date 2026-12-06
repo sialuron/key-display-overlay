@@ -762,7 +762,7 @@ class KeyOverlayWindow(QWidget):
         big_dev_menu = menu.addMenu("大画面モード表示デバイス")
         self._big_dev_actions = {}
         for dev_key, dev_label, checked in (
-            ("keyboard", "キーボード（70%）を表示", self.config.big_screen_show_keyboard),
+            ("keyboard", "キーボード（75%・Fキー付き）を表示", self.config.big_screen_show_keyboard),
             ("mouse", "マウス（サイドボタン付き）を表示", self.config.big_screen_show_mouse),
             ("gamepad", "ゲームパッド（Xbox配置）を表示", self.config.big_screen_show_gamepad),
         ):

@@ -24,7 +24,7 @@ from PySide6.QtGui import (
 from ..models import KeyCategory
 from ..themes import ThemePalette, get_theme
 from ..visualizer_state import (
-    KEYBOARD_70_LAYOUT,
+    KEYBOARD_75_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
@@ -239,7 +239,7 @@ def paint_input_visualizer_dock(
         "gamepad": show_gamepad,
     }
     title_map = {
-        "keyboard": "KEYBOARD (70%)",
+        "keyboard": "KEYBOARD (75%)",
         "mouse": "MOUSE",
         "gamepad": "GAMEPAD",
     }
@@ -356,7 +356,7 @@ def _paint_keyboard_card(
     content = _draw_card_frame(
         painter,
         card_rect,
-        "KEYBOARD (70%)",
+        "KEYBOARD (75%)",
         theme=theme,
         font_family=font_family,
         edit_mode=edit_mode,
@@ -372,7 +372,7 @@ def _paint_keyboard_card(
     origin_y = content.top() + (content.height() - grid_h) * 0.5
     gap = max(1.5, unit * 0.08)
 
-    for keycap in KEYBOARD_70_LAYOUT:
+    for keycap in KEYBOARD_75_LAYOUT:
         _paint_keycap(
             painter,
             keycap,

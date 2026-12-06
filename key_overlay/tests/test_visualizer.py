@@ -7,7 +7,7 @@ import unittest
 from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
 from key_overlay.visualizer_state import (
     BIG_SCREEN_PANEL_MIN_SIZES,
-    KEYBOARD_70_LAYOUT,
+    KEYBOARD_75_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
@@ -22,11 +22,16 @@ from key_overlay.visualizer_state import (
 
 
 class TestVisualizerStateAndLayout(unittest.TestCase):
-    def test_70_percent_keyboard_layout_valid_and_non_overlapping(self) -> None:
-        codes = {k.code for k in KEYBOARD_70_LAYOUT}
-        # 70%（71キー）配列の主要キー（メイン＋ナビ＋独立矢印）が揃っていること
+    def test_75_percent_keyboard_layout_with_f_keys_valid_and_non_overlapping(self) -> None:
+        codes = {k.code for k in KEYBOARD_75_LAYOUT}
+        # 75%（86キー）配列の主要キー（F1〜F12＋メイン＋ナビ＋独立矢印）が揃っていること
+        for fn in range(1, 13):
+            self.assertIn(f"KEY_F{fn}", codes)
         for required in (
             "KEY_ESC",
+            "KEY_PRTSC",
+            "KEY_PAUSE",
+            "KEY_HANKAKU_ZENKAKU",
             "KEY_1",
             "KEY_0",
             "KEY_BACKSPACE",
@@ -59,16 +64,16 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         ):
             self.assertIn(required, codes)
 
-        # 70% タイプなのでファンクション行とテンキーは含まないこと
-        for excluded_code in ("KEY_F1", "KEY_F12", "KEY_NUM0", "KEY_NUM5", "KEY_NUMLOCK"):
+        # テンキーは含まないこと
+        for excluded_code in ("KEY_NUM0", "KEY_NUM5", "KEY_NUMLOCK"):
             self.assertNotIn(excluded_code, codes)
 
-        for idx, a in enumerate(KEYBOARD_70_LAYOUT):
+        for idx, a in enumerate(KEYBOARD_75_LAYOUT):
             self.assertGreaterEqual(a.x_u, 0.0)
             self.assertGreaterEqual(a.y_u, 0.0)
             self.assertLessEqual(a.x_u + a.w_u, KEYBOARD_GRID_WIDTH_U + 1e-6)
             self.assertLessEqual(a.y_u + a.h_u, KEYBOARD_GRID_HEIGHT_U + 1e-6)
-            for b in KEYBOARD_70_LAYOUT[idx + 1 :]:
+            for b in KEYBOARD_75_LAYOUT[idx + 1 :]:
                 overlap_x = (a.x_u < b.x_u + b.w_u - 1e-6) and (b.x_u < a.x_u + a.w_u - 1e-6)
                 overlap_y = (a.y_u < b.y_u + b.h_u - 1e-6) and (b.y_u < a.y_u + a.h_u - 1e-6)
                 self.assertFalse(
