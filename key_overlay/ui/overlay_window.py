@@ -67,13 +67,12 @@ from ..win32_window import (
     extract_exe_basename,
     get_foreground_executable_path,
     is_target_exe_active,
-    keep_window_topmost,
+    keep_window_stack_topmost,
 )
 from .input_visualizer import (
     compute_timer_button_rects,
     paint_info_ticker_card,
     paint_input_visualizer_dock,
-    paint_timer_buttons,
     paint_wait_timer_card,
 )
 from .preset_dialog import PresetEditorDialog
@@ -354,29 +353,26 @@ class LockToggleOverlayButton(QWidget):
 
 
 class WaitTimerFloatingControls(QWidget):
-    """ロック中でもゲームからフォーカスを奪わずクリック可能な待機タイマー操作ボタン群。
+    """ロック中でもゲームからフォーカスを奪わずクリックを受け取る待機タイマー当たり判定レイヤー。
 
-    大画面モードのロック中（クリック貫通中）にタイマーカード下部の
-    ［スタート / 0から再開］［ストップ］ボタン位置へぴったり重ねて配置する。
+    ボタン自体の描画はメインの `KeyOverlayWindow` 側でカード本体と同一サーフェスに一括描画し、
+    この独立ウィンドウは `alpha=1`（視覚的に完全不可視・Win32 ヒット判定のみ有効）として重ねることで、
+    Z オーダー切替や 2 ウィンドウ同期ずれによるボタンのちらつきを完全に防ぐ。
     """
 
     def __init__(
         self,
         *,
-        font_family: str,
-        theme: ThemePalette,
         on_start: Callable[[], None],
         on_stop: Callable[[], None],
+        on_hover_changed: Callable[[str | None], None],
         on_context_menu: Callable[[QPoint], None],
     ) -> None:
         super().__init__()
-        self._font_family = font_family
-        self._theme = theme
         self._on_start = on_start
         self._on_stop = on_stop
+        self._on_hover_changed = on_hover_changed
         self._on_context_menu = on_context_menu
-        self._running = False
-        self._opacity = 0.92
         self._start_rect = QRect(0, 0, 80, 22)
         self._stop_rect = QRect(84, 0, 56, 22)
         self._hovered_btn: str | None = None
@@ -391,63 +387,58 @@ class WaitTimerFloatingControls(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
-        self.setToolTip(
-            "スタート / 0から再開: 押すと 0 から計測開始（計測中に再押下で 0 リセット再開）\n"
-            "ストップ: 現在の経過時間を保持して停止"
-        )
 
-    def set_layout_and_state(
+    @property
+    def hovered_btn(self) -> str | None:
+        return self._hovered_btn
+
+    def set_layout(
         self,
         *,
         global_rect: QRect,
         start_rect: QRect,
         stop_rect: QRect,
-        running: bool,
-        theme: ThemePalette,
-        opacity: float,
     ) -> None:
         geom_changed = self.geometry() != global_rect
-        state_changed = (
-            self._start_rect != start_rect
-            or self._stop_rect != stop_rect
-            or self._running != running
-            or self._theme.theme_id != theme.theme_id
-            or abs(self._opacity - opacity) > 1e-4
-        )
+        rects_changed = self._start_rect != start_rect or self._stop_rect != stop_rect
         self._start_rect = QRect(start_rect)
         self._stop_rect = QRect(stop_rect)
-        self._running = bool(running)
-        self._theme = theme
-        self._opacity = float(opacity)
         if geom_changed:
             self.setGeometry(global_rect)
-        if geom_changed or state_changed:
+        if geom_changed or rects_changed:
             self.update()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         apply_floating_button_style(int(self.winId()))
 
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        if self._hovered_btn is not None:
+            self._hovered_btn = None
+            self._on_hover_changed(None)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         hovered: str | None = None
         if self._start_rect.contains(pos):
             hovered = "timer_start"
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._stop_rect.contains(pos):
             hovered = "timer_stop"
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-        else:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
         if hovered != self._hovered_btn:
             self._hovered_btn = hovered
-            self.update()
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor
+                if hovered is not None
+                else Qt.CursorShape.ArrowCursor
+            )
+            self._on_hover_changed(hovered)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
         if self._hovered_btn is not None:
             self._hovered_btn = None
-            self.update()
+            self._on_hover_changed(None)
         self.unsetCursor()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -462,16 +453,11 @@ class WaitTimerFloatingControls(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
-        paint_timer_buttons(
-            painter,
-            self._start_rect,
-            self._stop_rect,
-            theme=self._theme,
-            running=self._running,
-            hovered_btn=self._hovered_btn,
-            font_family=self._font_family,
-            opacity=self._opacity,
-        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        # alpha=1 (0.4% 不透明) は目視で完全に透明だが Win32 レイヤードウィンドウのクリック判定を有効にする
+        painter.setBrush(QColor(0, 0, 0, 1))
+        painter.drawRect(self._start_rect)
+        painter.drawRect(self._stop_rect)
         painter.end()
 
 
@@ -558,10 +544,9 @@ class KeyOverlayWindow(QWidget):
             on_context_menu=self._on_lock_button_context_menu,
         )
         self._timer_controls = WaitTimerFloatingControls(
-            font_family=self.config.font_family,
-            theme=self._theme,
             on_start=self._on_timer_start_or_restart,
             on_stop=self._on_timer_stop,
+            on_hover_changed=self._on_timer_hover_changed,
             on_context_menu=self._on_lock_button_context_menu,
         )
         self._refresh_streamer_target_state(force=True)
@@ -767,8 +752,20 @@ class KeyOverlayWindow(QWidget):
             custom_sizes=self.config.big_screen_panel_sizes,
         )
 
+    def _refresh_topmost_z_order(self) -> None:
+        """フローティング操作ウィンドウを常にメインオーバーレイより手前に保ったまま最前面維持する。"""
+        front_hwnds: list[int] = []
+        lock_btn = getattr(self, "_lock_button", None)
+        if lock_btn is not None and lock_btn.isVisible():
+            front_hwnds.append(int(lock_btn.winId()))
+        timer_ctrl = getattr(self, "_timer_controls", None)
+        if timer_ctrl is not None and timer_ctrl.isVisible():
+            front_hwnds.append(int(timer_ctrl.winId()))
+        back_hwnd = int(self.winId()) if self._click_through and self.isVisible() else None
+        keep_window_stack_topmost(front_hwnds, back_hwnd)
+
     def _sync_timer_controls(self, *, show: bool = False) -> None:
-        """大画面ロック中に待機タイマーの操作ボタンをカード下部へ同期配置する。"""
+        """大画面ロック中に待機タイマーの当たり判定レイヤーをカード下部へ同期配置する。"""
         panel_rects = self._resolve_current_big_screen_panel_rects()
         timer_tuple = panel_rects.get("timer")
         should_show = bool(
@@ -794,30 +791,28 @@ class KeyOverlayWindow(QWidget):
             union.width(),
             union.height(),
         )
-        self._timer_controls.set_layout_and_state(
+        self._timer_controls.set_layout(
             global_rect=global_rect,
             start_rect=local_start,
             stop_rect=local_stop,
-            running=self.wait_timer.running,
-            theme=self._theme,
-            opacity=self.config.opacity,
         )
         if not self._timer_controls.isVisible():
             self._timer_controls.show()
-        keep_window_topmost(int(self._timer_controls.winId()))
+            self._refresh_topmost_z_order()
+
+    def _on_timer_hover_changed(self, _hovered: str | None) -> None:
+        self.update()
 
     def _on_timer_start_or_restart(self) -> None:
         now = time.monotonic()
         self.wait_timer.start_or_restart(now)
         self._last_wait_timer_tenth = 0
-        self._sync_timer_controls()
         self.update()
 
     def _on_timer_stop(self) -> None:
         now = time.monotonic()
         self.wait_timer.stop(now)
         self._last_wait_timer_tenth = -1
-        self._sync_timer_controls()
         self.update()
 
     def _on_edit_info_text(self) -> None:
@@ -845,8 +840,9 @@ class KeyOverlayWindow(QWidget):
         if show or self.isVisible():
             if not self._lock_button.isVisible():
                 self._lock_button.show()
-            keep_window_topmost(int(self._lock_button.winId()))
         self._sync_timer_controls(show=show)
+        if show or self.isVisible():
+            self._refresh_topmost_z_order()
 
     def _on_lock_button_clicked(self) -> None:
         next_edit = self._click_through
@@ -977,6 +973,7 @@ class KeyOverlayWindow(QWidget):
             self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, self._click_through)
             self.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus, self._click_through)
             self.show()
+        self._refresh_topmost_z_order()
 
     def _setup_timers(self) -> None:
         # 60fps で入力キューを消化し、フレーム数カウントを滑らかに再描画
@@ -1531,16 +1528,11 @@ class KeyOverlayWindow(QWidget):
         ):
             self.update()
 
-        # 約 1 秒ごとに最前面属性を軽くリフレッシュ（仮想フルスクリーン復帰対策）
+        # 約 1 秒ごとに最前面属性を前後関係を保ったまま原子的にリフレッシュ（仮想フルスクリーン復帰対策）
         self._topmost_tick += 1
         if self._topmost_tick >= 60:
             self._topmost_tick = 0
-            if self._click_through:
-                keep_window_topmost(int(self.winId()))
-            if self._lock_button.isVisible():
-                keep_window_topmost(int(self._lock_button.winId()))
-            if self._timer_controls.isVisible():
-                keep_window_topmost(int(self._timer_controls.winId()))
+            self._refresh_topmost_z_order()
 
     # --- 配置調整モード時のドラッグ移動・リサイズ・フォントサイズ変更 ---
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -2284,6 +2276,15 @@ class KeyOverlayWindow(QWidget):
         if self.config.big_screen_mode and "timer" in panel_rects:
             tx, ty, tw, th = panel_rects["timer"]
             timer_card_rect = QRect(tx, ty, tw, th)
+            active_timer_hover = (
+                self._timer_controls.hovered_btn
+                if self._click_through
+                else (
+                    self._hovered_btn
+                    if self._hovered_btn in ("timer_start", "timer_stop")
+                    else None
+                )
+            )
             timer_toggle_rect, self._timer_start_rect, self._timer_stop_rect = paint_wait_timer_card(
                 painter,
                 timer_card_rect,
@@ -2294,12 +2295,8 @@ class KeyOverlayWindow(QWidget):
                 hovered_toggle=(self._hovered_btn == "viz_timer"),
                 hovered_device=self._hovered_panel_id,
                 dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
-                hovered_timer_btn=(
-                    self._hovered_btn
-                    if self._hovered_btn in ("timer_start", "timer_stop")
-                    else None
-                ),
-                paint_buttons=not (self._click_through and self._timer_controls.isVisible()),
+                hovered_timer_btn=active_timer_hover,
+                paint_buttons=True,
                 opacity=self.config.opacity,
                 font_family=self.config.font_family,
                 now=now,

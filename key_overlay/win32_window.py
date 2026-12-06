@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import ctypes
 from pathlib import Path
 import sys
@@ -280,6 +281,97 @@ def keep_window_topmost(hwnd: int) -> bool:
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
     )
+
+
+def keep_window_stack_topmost(
+    front_hwnds: Sequence[int],
+    back_hwnd: int | None = None,
+) -> bool:
+    """複数の最前面ウィンドウの前後関係を崩さずに一括で最前面維持する。
+
+    `front_hwnds`（フローティング操作ボタン群）を先頭から順に最前面 (`HWND_TOPMOST`) に置き、
+    `back_hwnd`（メインのオーバーレイ本体）をその直後へ挿入する。
+    `back_hwnd` を先に `HWND_TOPMOST` へ上げると一瞬だけボタンより手前に出てしまい
+    ボタンのちらつきやホバー解除の原因になるため、`BeginDeferWindowPos` で原子的に適用する。
+    """
+    if sys.platform != "win32":
+        return False
+
+    ordered: list[int] = [int(h) for h in front_hwnds if h]
+    if back_hwnd:
+        bh = int(back_hwnd)
+        if bh not in ordered:
+            ordered.append(bh)
+    if not ordered:
+        return False
+
+    user32 = ctypes.windll.user32
+    flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+
+    user32.BeginDeferWindowPos.argtypes = [ctypes.c_int32]
+    user32.BeginDeferWindowPos.restype = ctypes.c_void_p
+    user32.DeferWindowPos.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+    ]
+    user32.DeferWindowPos.restype = ctypes.c_void_p
+    user32.EndDeferWindowPos.argtypes = [ctypes.c_void_p]
+    user32.EndDeferWindowPos.restype = ctypes.c_int32
+
+    hdwp = user32.BeginDeferWindowPos(len(ordered))
+    if hdwp:
+        prev_hwnd: int | None = None
+        for hwnd in ordered:
+            insert_after = HWND_TOPMOST if prev_hwnd is None else prev_hwnd
+            hdwp = user32.DeferWindowPos(
+                hdwp,
+                ctypes.c_void_p(hwnd),
+                ctypes.c_void_p(insert_after),
+                0,
+                0,
+                0,
+                0,
+                flags,
+            )
+            if not hdwp:
+                break
+            prev_hwnd = hwnd
+        if hdwp and user32.EndDeferWindowPos(hdwp):
+            return True
+
+    # フォールバック: 手前側から順に配置し、背面ウィンドウは直前の手前ウィンドウの後ろに挿入
+    user32.SetWindowPos.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_uint32,
+    ]
+    user32.SetWindowPos.restype = ctypes.c_int32
+    prev_hwnd = None
+    ok = True
+    for hwnd in ordered:
+        insert_after = HWND_TOPMOST if prev_hwnd is None else prev_hwnd
+        res = user32.SetWindowPos(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_void_p(insert_after),
+            0,
+            0,
+            0,
+            0,
+            flags,
+        )
+        ok = ok and bool(res)
+        prev_hwnd = hwnd
+    return ok
 
 
 def extract_exe_basename(path: str) -> str:
