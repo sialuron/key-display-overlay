@@ -582,23 +582,26 @@ class WaitTimerState:
 def compute_big_screen_timer_rect(
     screen_w: int,
     screen_h: int,
+    *,
+    max_right: int | None = None,
 ) -> tuple[int, int, int, int]:
     """大画面モードの待機タイマーパネル矩形 `(x, y, w, h)` を計算する。
 
-    左下 HP/PP バーと下部武器パレットの間の空き領域（x≈20.3%〜28.9%, y≈91.65%〜98.1%）に配置する。
+    下部サブパレット右横〜右側縦ログ左側の空き領域（x≈69.9%〜77.6%, y≈91.5%〜98.1%）に配置する。
     """
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
+    right_limit = safe_w - 8 if max_right is None else max(144, min(safe_w - 8, int(max_right)))
 
-    x = int(round(safe_w * 0.203))
-    w = max(136, int(round(safe_w * 0.086)))
-    if x + w > safe_w - 8:
-        w = max(120, safe_w - 8 - x)
-    if x + w > safe_w - 8:
-        x = max(8, safe_w - 8 - w)
+    x = int(round(safe_w * 0.699))
+    w = max(136, int(round(safe_w * 0.077)))
+    if x + w > right_limit:
+        x = max(8, right_limit - w)
+    if x + w > right_limit:
+        w = max(120, right_limit - x)
 
-    y = int(round(safe_h * 0.9165))
-    h = max(56, min(140, int(round(safe_h * 0.0645))))
+    y = int(round(safe_h * 0.915))
+    h = max(56, min(140, int(round(safe_h * 0.066))))
     if y + h > safe_h - 6:
         y = max(8, safe_h - 6 - h)
 
@@ -792,7 +795,12 @@ def resolve_big_screen_panel_rects(
         rects.update(dock_rects)
 
     if edit_mode or show_timer:
-        rects["timer"] = compute_big_screen_timer_rect(safe_w, safe_h)
+        timer_max_right = (vert_rect[0] - 6) if vert_rect is not None else None
+        rects["timer"] = compute_big_screen_timer_rect(
+            safe_w,
+            safe_h,
+            max_right=timer_max_right,
+        )
 
     # 1. カスタムサイズ（正規化幅・高）を安全にクランプ適用
     if custom_sizes:

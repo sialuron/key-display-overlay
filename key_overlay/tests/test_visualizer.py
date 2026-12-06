@@ -494,14 +494,6 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
 
     def test_big_screen_timer_rect_fits_gap_without_overlapping_other_panels(self) -> None:
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
-            tx, ty, tw, th = compute_big_screen_timer_rect(screen_w, screen_h)
-            self.assertGreaterEqual(tw, BIG_SCREEN_PANEL_MIN_SIZES["timer"][0])
-            self.assertGreaterEqual(th, BIG_SCREEN_PANEL_MIN_SIZES["timer"][1])
-            self.assertGreaterEqual(tx, 0)
-            self.assertGreaterEqual(ty, 0)
-            self.assertLessEqual(tx + tw, screen_w)
-            self.assertLessEqual(ty + th, screen_h)
-
             # 既定レイアウトで他パネル（keyboard / mouse / gamepad / horizontal_log / vertical_log）と重ならないこと
             rects = resolve_big_screen_panel_rects(
                 screen_w,
@@ -514,7 +506,18 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                 show_timer=True,
                 edit_mode=False,
             )
-            self.assertEqual(rects["timer"], (tx, ty, tw, th))
+            tx, ty, tw, th = rects["timer"]
+            self.assertGreaterEqual(tw, BIG_SCREEN_PANEL_MIN_SIZES["timer"][0])
+            self.assertGreaterEqual(th, BIG_SCREEN_PANEL_MIN_SIZES["timer"][1])
+            self.assertGreaterEqual(tx, 0)
+            self.assertGreaterEqual(ty, 0)
+            self.assertLessEqual(tx + tw, screen_w)
+            self.assertLessEqual(ty + th, screen_h)
+            if screen_w >= 1920:
+                self.assertEqual((tx, ty, tw, th), compute_big_screen_timer_rect(screen_w, screen_h))
+                self.assertAlmostEqual(tx / screen_w, 0.699, delta=0.005)
+                self.assertAlmostEqual((tx + tw) / screen_w, 0.776, delta=0.005)
+                self.assertAlmostEqual(ty / screen_h, 0.915, delta=0.005)
             for other_id, (ox, oy, ow, oh) in rects.items():
                 if other_id == "timer":
                     continue
