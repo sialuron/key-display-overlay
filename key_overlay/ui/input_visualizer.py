@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
@@ -531,14 +533,6 @@ def _paint_mouse_card(
     rmb_rect = QRectF(cx + 0.5, top_y - 2, (right_x - cx) + 4.0, (split_y - top_y) + 2)
     painter.fillRect(rmb_rect, _blend_color(idle_btn, amber, g_rmb))
 
-    # パーム下部のアクセントライン
-    accent_arc_y = bot_y - body_h * 0.14
-    painter.setPen(QPen(QColor(56, 189, 248, 85), 1.6))
-    painter.drawLine(
-        QPointF(left_x + body_w * 0.24, accent_arc_y),
-        QPointF(right_x - body_w * 0.24, accent_arc_y),
-    )
-
     # 左右ボタンの分割線
     painter.setPen(QPen(QColor(15, 23, 42, 230), 1.8))
     painter.drawLine(QPointF(cx, top_y), QPointF(cx, split_y))
@@ -640,15 +634,163 @@ def _paint_mouse_card(
         painter.setPen(_blend_color(QColor("#FDE68A"), QColor("#FFFFFF"), s_glow))
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
-    # 下部パームエリアに「MB4 / MB5」補助ミニ表記
-    sub_font = QFont(font_family, max(6, int(round(body_w * 0.105))), QFont.Weight.DemiBold)
-    painter.setFont(sub_font)
-    painter.setPen(QColor(148, 163, 184, 165))
-    painter.drawText(
-        QRectF(left_x + 4, split_y + body_h * 0.14, body_w - 8, body_h * 0.22),
-        Qt.AlignmentFlag.AlignCenter,
-        "SIDE 4/5",
+    # 下部パームエリア: X 軸・Y 軸の移動／加速方向インジケーター（4方向矢印＋合成ベクトル矢印）
+    mx, my = state.mouse_motion_vector(now)
+    palm_h = bot_y - split_y
+    palm_center = QPointF(cx, split_y + palm_h * 0.50)
+    radar_r = max(12.0, min(body_w * 0.38, palm_h * 0.38))
+    _paint_mouse_motion_axes(
+        painter,
+        center=palm_center,
+        radius=radar_r,
+        mx=mx,
+        my=my,
+        enable_animations=enable_animations,
     )
+
+
+def _paint_mouse_motion_axes(
+    painter: QPainter,
+    *,
+    center: QPointF,
+    radius: float,
+    mx: float,
+    my: float,
+    enable_animations: bool,
+) -> None:
+    """マウス本体パーム部に X 軸・Y 軸の移動／加速方向矢印と合成ベクトル矢印を描画する。"""
+    mag = min(1.0, math.hypot(mx, my))
+
+    # 背景センサー円
+    painter.setBrush(QColor(10, 16, 28, 220))
+    ring_col = _blend_color(QColor(71, 85, 105, 130), QColor(56, 189, 248, 220), mag)
+    painter.setPen(QPen(ring_col, 1.2 if mag > 0.05 else 0.95))
+    painter.drawEllipse(center, radius, radius)
+
+    # 基準 X 軸（水平） / Y 軸（垂直）のガイドライン
+    axis_span = radius * 0.68
+    painter.setPen(QPen(QColor(71, 85, 105, 105), 0.9))
+    painter.drawLine(
+        QPointF(center.x() - axis_span, center.y()),
+        QPointF(center.x() + axis_span, center.y()),
+    )
+    painter.drawLine(
+        QPointF(center.x(), center.y() - axis_span),
+        QPointF(center.x(), center.y() + axis_span),
+    )
+
+    # X 軸・Y 軸それぞれの移動成分バー（X = シアン系、Y = エメラルド系）
+    x_pos = max(0.0, mx)
+    x_neg = max(0.0, -mx)
+    y_pos = max(0.0, my)  # 下方向
+    y_neg = max(0.0, -my)  # 上方向
+
+    if x_pos > 0.04:
+        painter.setPen(QPen(QColor(56, 189, 248, int(110 + 145 * x_pos)), 2.1))
+        painter.drawLine(center, QPointF(center.x() + axis_span * x_pos, center.y()))
+    elif x_neg > 0.04:
+        painter.setPen(QPen(QColor(56, 189, 248, int(110 + 145 * x_neg)), 2.1))
+        painter.drawLine(center, QPointF(center.x() - axis_span * x_neg, center.y()))
+
+    if y_pos > 0.04:
+        painter.setPen(QPen(QColor(52, 211, 153, int(110 + 145 * y_pos)), 2.1))
+        painter.drawLine(center, QPointF(center.x(), center.y() + axis_span * y_pos))
+    elif y_neg > 0.04:
+        painter.setPen(QPen(QColor(52, 211, 153, int(110 + 145 * y_neg)), 2.1))
+        painter.drawLine(center, QPointF(center.x(), center.y() - axis_span * y_neg))
+
+    # 4 方向軸チップ矢印（左/右 = X 軸、上/下 = Y 軸）
+    tip_offset = radius * 0.86
+    head_len = max(3.2, radius * 0.24)
+    head_w = max(2.4, radius * 0.19)
+    idle_arrow = QColor(71, 85, 105, 165)
+    x_active = QColor(125, 211, 252, 252)
+    y_active = QColor(110, 231, 183, 252)
+    painter.setPen(Qt.PenStyle.NoPen)
+
+    # 右 (+X)
+    painter.setBrush(_blend_color(idle_arrow, x_active, x_pos))
+    painter.drawPolygon(
+        QPolygonF(
+            [
+                QPointF(center.x() + tip_offset, center.y()),
+                QPointF(center.x() + tip_offset - head_len, center.y() - head_w),
+                QPointF(center.x() + tip_offset - head_len, center.y() + head_w),
+            ]
+        )
+    )
+    # 左 (-X)
+    painter.setBrush(_blend_color(idle_arrow, x_active, x_neg))
+    painter.drawPolygon(
+        QPolygonF(
+            [
+                QPointF(center.x() - tip_offset, center.y()),
+                QPointF(center.x() - tip_offset + head_len, center.y() - head_w),
+                QPointF(center.x() - tip_offset + head_len, center.y() + head_w),
+            ]
+        )
+    )
+    # 上 (-Y)
+    painter.setBrush(_blend_color(idle_arrow, y_active, y_neg))
+    painter.drawPolygon(
+        QPolygonF(
+            [
+                QPointF(center.x(), center.y() - tip_offset),
+                QPointF(center.x() - head_w, center.y() - tip_offset + head_len),
+                QPointF(center.x() + head_w, center.y() - tip_offset + head_len),
+            ]
+        )
+    )
+    # 下 (+Y)
+    painter.setBrush(_blend_color(idle_arrow, y_active, y_pos))
+    painter.drawPolygon(
+        QPolygonF(
+            [
+                QPointF(center.x(), center.y() + tip_offset),
+                QPointF(center.x() - head_w, center.y() + tip_offset - head_len),
+                QPointF(center.x() + head_w, center.y() + tip_offset - head_len),
+            ]
+        )
+    )
+
+    # 2D 合成加速ベクトル矢印（斜め移動も一目で分かるアンバー発光矢印）
+    if mag > 0.05:
+        angle = math.atan2(my, mx)
+        vec_len = radius * (0.28 + 0.56 * mag)
+        tip = QPointF(
+            center.x() + math.cos(angle) * vec_len,
+            center.y() + math.sin(angle) * vec_len,
+        )
+        if enable_animations:
+            glow_pen = QPen(QColor(251, 191, 36, int(110 * mag)), 4.0)
+            glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(glow_pen)
+            painter.drawLine(center, tip)
+
+        vec_pen = QPen(QColor(254, 243, 199, int(170 + 85 * mag)), 1.9)
+        vec_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(vec_pen)
+        painter.drawLine(center, tip)
+
+        # ベクトル先端の三角形矢じり
+        v_head = max(3.6, radius * 0.25)
+        v_wing = 0.52
+        p1 = QPointF(
+            tip.x() - math.cos(angle - v_wing) * v_head,
+            tip.y() - math.sin(angle - v_wing) * v_head,
+        )
+        p2 = QPointF(
+            tip.x() - math.cos(angle + v_wing) * v_head,
+            tip.y() - math.sin(angle + v_wing) * v_head,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FEF3C7"))
+        painter.drawPolygon(QPolygonF([tip, p1, p2]))
+
+    # 中央原点ドット
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#FBBF24") if mag > 0.05 else QColor(148, 163, 184, 150))
+    painter.drawEllipse(center, 2.0, 2.0)
 
 
 def _paint_gamepad_card(

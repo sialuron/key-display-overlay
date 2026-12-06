@@ -177,6 +177,41 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         )
         self.assertEqual(set(edit_rects.keys()), {"keyboard", "mouse", "gamepad"})
 
+    def test_mouse_motion_vector_and_decay(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+
+        st = InputVisualizerState()
+        engine = KeyHistoryEngine(OverlayConfig())
+        self.assertEqual(st.mouse_motion_vector(10.0), (0.0, 0.0))
+
+        # 右上方向 (+X, -Y) の移動イベント
+        ev_dx = InputEvent(
+            DeviceType.MOUSE, "MOUSE_MOVE_DX", "MX", InputAction.AXIS, KeyCategory.MOUSE, timestamp=10.0, value=36.0
+        )
+        ev_dy = InputEvent(
+            DeviceType.MOUSE, "MOUSE_MOVE_DY", "MY", InputAction.AXIS, KeyCategory.MOUSE, timestamp=10.0, value=-24.0
+        )
+        self.assertTrue(st.process_event(ev_dx))
+        self.assertTrue(st.process_event(ev_dy))
+        # コマンド履歴ログには追加されないこと
+        self.assertFalse(engine.process_event(ev_dx))
+        self.assertFalse(engine.process_event(ev_dy))
+        self.assertEqual(engine.entries, [])
+
+        mx, my = st.mouse_motion_vector(10.0)
+        self.assertGreater(mx, 0.7)
+        self.assertLess(my, -0.5)
+        self.assertTrue(st.has_active_animation(10.05))
+
+        # 一定時間静止すると滑らかに減衰し (0.0, 0.0) へ戻る
+        mx_mid, my_mid = st.mouse_motion_vector(10.12)
+        self.assertGreater(mx, mx_mid)
+        self.assertLess(my, my_mid)
+
+        self.assertEqual(st.mouse_motion_vector(10.8), (0.0, 0.0))
+        self.assertFalse(st.has_active_animation(10.8))
+
 
 if __name__ == "__main__":
     unittest.main()

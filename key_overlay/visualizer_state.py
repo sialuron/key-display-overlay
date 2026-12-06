@@ -8,11 +8,14 @@ GUI フレームワーク（PySide6）に依存しない純粋 Python ロジッ�
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import time
 
 from .models import DeviceType, InputAction, InputEvent, KeyCategory
 
 DEFAULT_FLASH_FADE_SEC = 0.20
+MOUSE_MOTION_DECAY_TAU = 0.09
+MOUSE_MOTION_NORM_SCALE = 28.0
 
 # 70%（71キー）キーボードの論理幅・論理高（キーキャップ単位 u）
 KEYBOARD_GRID_WIDTH_U = 17.0
@@ -135,7 +138,19 @@ class InputVisualizerState:
             "GP_AXIS_LT": 0.0,
             "GP_AXIS_RT": 0.0,
         }
+        self._mouse_raw_x: float = 0.0
+        self._mouse_raw_y: float = 0.0
+        self._mouse_move_at: float = 0.0
         self.gamepad_seen: bool = False
+
+    def _decay_mouse_raw(self, now: float) -> tuple[float, float]:
+        if self._mouse_raw_x == 0.0 and self._mouse_raw_y == 0.0:
+            return (0.0, 0.0)
+        dt = max(0.0, now - self._mouse_move_at)
+        if dt <= 0.0:
+            return (self._mouse_raw_x, self._mouse_raw_y)
+        factor = math.exp(-dt / MOUSE_MOTION_DECAY_TAU)
+        return (self._mouse_raw_x * factor, self._mouse_raw_y * factor)
 
     def process_event(self, event: InputEvent) -> bool:
         """入力イベントを反映し、ビジュアライザ再描画が必要なら True を返す。"""
@@ -163,6 +178,20 @@ class InputVisualizerState:
             return True
 
         if event.action == InputAction.AXIS:
+            if event.code in ("MOUSE_MOVE_DX", "MOUSE_MOVE_DY"):
+                delta = float(event.value)
+                if delta == 0.0:
+                    return False
+                rx, ry = self._decay_mouse_raw(ts)
+                if event.code == "MOUSE_MOVE_DX":
+                    rx = max(-160.0, min(160.0, rx + delta))
+                else:
+                    ry = max(-160.0, min(160.0, ry + delta))
+                self._mouse_raw_x = rx
+                self._mouse_raw_y = ry
+                self._mouse_move_at = max(self._mouse_move_at, ts)
+                return True
+
             old_val = self._axes.get(event.code, 0.0)
             new_val = max(-1.0, min(1.0, float(event.value)))
             if old_val != new_val:
@@ -171,6 +200,15 @@ class InputVisualizerState:
             return False
 
         return False
+
+    def mouse_motion_vector(self, now: float) -> tuple[float, float]:
+        """マウスの X / Y 軸移動・加速ベクトル `(-1.0..1.0, -1.0..1.0)` を返す（+X=右, +Y=下）。"""
+        rx, ry = self._decay_mouse_raw(now)
+        vx = math.tanh(rx / MOUSE_MOTION_NORM_SCALE)
+        vy = math.tanh(ry / MOUSE_MOTION_NORM_SCALE)
+        if math.hypot(vx, vy) < 0.03:
+            return (0.0, 0.0)
+        return (vx, vy)
 
     def is_pressed(self, code: str, *, alt_codes: tuple[str, ...] = ()) -> bool:
         if code in self._pressed:
@@ -211,7 +249,7 @@ class InputVisualizerState:
         *,
         fade_sec: float = DEFAULT_FLASH_FADE_SEC,
     ) -> bool:
-        """減衰中の残光があるか確認し、期限切れエントリを自動掃除する。"""
+        """減衰中の残光またはマウス移動ベクトルがあるか確認し、期限切れを自動掃除する。"""
         expired = [
             code
             for code, ts in self._recent_triggers.items()
@@ -219,19 +257,29 @@ class InputVisualizerState:
         ]
         for code in expired:
             self._recent_triggers.pop(code, None)
-        return any(
+        has_trigger_glow = any(
             code not in self._pressed and (now - ts) < fade_sec
             for code, ts in self._recent_triggers.items()
         )
+        mx, my = self.mouse_motion_vector(now)
+        if mx == 0.0 and my == 0.0:
+            self._mouse_raw_x = 0.0
+            self._mouse_raw_y = 0.0
+            return has_trigger_glow
+        return True
 
     def release_all(self) -> None:
         self._pressed.clear()
+        self._mouse_raw_x = 0.0
+        self._mouse_raw_y = 0.0
         for key in list(self._axes):
             self._axes[key] = 0.0
 
     def clear(self) -> None:
         self._pressed.clear()
         self._recent_triggers.clear()
+        self._mouse_raw_x = 0.0
+        self._mouse_raw_y = 0.0
         for key in list(self._axes):
             self._axes[key] = 0.0
 

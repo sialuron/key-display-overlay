@@ -156,6 +156,31 @@ class TestWinRawInputParsing(unittest.TestCase):
         raw.data.keyboard.Flags = RI_KEY_BREAK
         self.assertEqual(parse_raw_input_buffer(bytes(raw), timestamp=30.1), [])
 
+    def test_parse_mouse_relative_motion_and_ignore_absolute(self) -> None:
+        from key_overlay.providers.win_raw_input import MOUSE_MOVE_ABSOLUTE
+
+        raw = RAWINPUT()
+        raw.header.dwType = RIM_TYPEMOUSE
+        raw.header.dwSize = ctypes.sizeof(RAWINPUT)
+        raw.data.mouse.usFlags = 0
+        raw.data.mouse.lLastX = 24
+        raw.data.mouse.lLastY = -15
+
+        events = parse_raw_input_buffer(bytes(raw), timestamp=40.0)
+        self.assertEqual(
+            [(e.code, e.action, e.value) for e in events],
+            [
+                ("MOUSE_MOVE_DX", InputAction.AXIS, 24.0),
+                ("MOUSE_MOVE_DY", InputAction.AXIS, -15.0),
+            ],
+        )
+
+        # 絶対座標デバイス（ペンタブ等）の移動は相対デルタとして扱わない
+        raw.data.mouse.usFlags = MOUSE_MOVE_ABSOLUTE
+        raw.data.mouse.lLastX = 32768
+        raw.data.mouse.lLastY = 32768
+        self.assertEqual(parse_raw_input_buffer(bytes(raw), timestamp=40.1), [])
+
 
 if __name__ == "__main__":
     unittest.main()

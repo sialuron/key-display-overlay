@@ -179,6 +179,12 @@ class WindowsPollingInputProvider(InputProvider):
         user32.GetAsyncKeyState.argtypes = [ctypes.c_int32]
         user32.GetAsyncKeyState.restype = ctypes.c_int16
 
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
+
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+        user32.GetCursorPos.restype = ctypes.c_int32
+
         vkey_table = build_poll_vkey_table(
             capture_keyboard=self._capture_keyboard,
             capture_mouse=self._capture_mouse,
@@ -190,8 +196,43 @@ class WindowsPollingInputProvider(InputProvider):
         initial_pressed = {vk for vk in vkeys if get_key_state(vk) & 0x8000}
         tracker.update(initial_pressed, time.monotonic())
 
+        pt = _POINT()
+        prev_pos: tuple[int, int] | None = (
+            (pt.x, pt.y) if (self._capture_mouse and user32.GetCursorPos(ctypes.byref(pt))) else None
+        )
+
         while not self._stop_event.wait(self._poll_interval):
             now = time.monotonic()
             current_pressed = {vk for vk in vkeys if get_key_state(vk) & 0x8000}
             for ev in tracker.update(current_pressed, now):
                 callback(ev)
+
+            if self._capture_mouse and user32.GetCursorPos(ctypes.byref(pt)):
+                if prev_pos is not None:
+                    dx = pt.x - prev_pos[0]
+                    dy = pt.y - prev_pos[1]
+                    if dx != 0:
+                        callback(
+                            InputEvent(
+                                device_type=DeviceType.MOUSE,
+                                code="MOUSE_MOVE_DX",
+                                label="MX",
+                                action=InputAction.AXIS,
+                                category=KeyCategory.MOUSE,
+                                timestamp=now,
+                                value=float(dx),
+                            )
+                        )
+                    if dy != 0:
+                        callback(
+                            InputEvent(
+                                device_type=DeviceType.MOUSE,
+                                code="MOUSE_MOVE_DY",
+                                label="MY",
+                                action=InputAction.AXIS,
+                                category=KeyCategory.MOUSE,
+                                timestamp=now,
+                                value=float(dy),
+                            )
+                        )
+                prev_pos = (pt.x, pt.y)

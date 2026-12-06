@@ -50,6 +50,7 @@ RI_MOUSE_BUTTON_4_UP = 0x0080
 RI_MOUSE_BUTTON_5_DOWN = 0x0100
 RI_MOUSE_BUTTON_5_UP = 0x0200
 RI_MOUSE_WHEEL = 0x0400
+MOUSE_MOVE_ABSOLUTE = 0x0001
 
 MAPVK_VSC_TO_VK_EX = 3
 
@@ -427,6 +428,34 @@ def parse_raw_input_buffer(
                     )
                 )
 
+        if not (mouse.usFlags & MOUSE_MOVE_ABSOLUTE):
+            dx = int(mouse.lLastX)
+            dy = int(mouse.lLastY)
+            if dx != 0:
+                events.append(
+                    InputEvent(
+                        device_type=DeviceType.MOUSE,
+                        code="MOUSE_MOVE_DX",
+                        label="MX",
+                        action=InputAction.AXIS,
+                        category=KeyCategory.MOUSE,
+                        timestamp=timestamp,
+                        value=float(dx),
+                    )
+                )
+            if dy != 0:
+                events.append(
+                    InputEvent(
+                        device_type=DeviceType.MOUSE,
+                        code="MOUSE_MOVE_DY",
+                        label="MY",
+                        action=InputAction.AXIS,
+                        category=KeyCategory.MOUSE,
+                        timestamp=timestamp,
+                        value=float(dy),
+                    )
+                )
+
     return events
 
 
@@ -442,6 +471,9 @@ class WindowsRawInputProvider(InputProvider):
         self._hwnd: int | None = None
         self._callback: EventCallback | None = None
         self._wndproc_ref = None  # GC 防止用参照
+        self._pending_mouse_dx: float = 0.0
+        self._pending_mouse_dy: float = 0.0
+        self._last_mouse_move_emit: float = 0.0
 
     @property
     def name(self) -> str:
@@ -624,8 +656,48 @@ class WindowsRawInputProvider(InputProvider):
             map_vkey_ex=user32.MapVirtualKeyW,
         )
         if self._callback is not None:
+            non_move_events: list[InputEvent] = []
             for ev in events:
+                if ev.code == "MOUSE_MOVE_DX":
+                    self._pending_mouse_dx += ev.value
+                elif ev.code == "MOUSE_MOVE_DY":
+                    self._pending_mouse_dy += ev.value
+                else:
+                    non_move_events.append(ev)
+
+            for ev in non_move_events:
                 self._callback(ev)
+
+            if (self._pending_mouse_dx != 0.0 or self._pending_mouse_dy != 0.0) and (
+                (timestamp - self._last_mouse_move_emit) >= 0.008 or bool(non_move_events)
+            ):
+                if self._pending_mouse_dx != 0.0:
+                    self._callback(
+                        InputEvent(
+                            device_type=DeviceType.MOUSE,
+                            code="MOUSE_MOVE_DX",
+                            label="MX",
+                            action=InputAction.AXIS,
+                            category=KeyCategory.MOUSE,
+                            timestamp=timestamp,
+                            value=self._pending_mouse_dx,
+                        )
+                    )
+                if self._pending_mouse_dy != 0.0:
+                    self._callback(
+                        InputEvent(
+                            device_type=DeviceType.MOUSE,
+                            code="MOUSE_MOVE_DY",
+                            label="MY",
+                            action=InputAction.AXIS,
+                            category=KeyCategory.MOUSE,
+                            timestamp=timestamp,
+                            value=self._pending_mouse_dy,
+                        )
+                    )
+                self._pending_mouse_dx = 0.0
+                self._pending_mouse_dy = 0.0
+                self._last_mouse_move_emit = timestamp
 
     @staticmethod
     def _configure_win32_signatures(user32: ctypes.WinDLL, kernel32: ctypes.WinDLL) -> None:
