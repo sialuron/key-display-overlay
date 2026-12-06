@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import unittest
 
 from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
@@ -14,9 +15,13 @@ from key_overlay.visualizer_state import (
     WaitTimerState,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
+    compute_big_screen_info_rect,
     compute_big_screen_log_rect,
     compute_big_screen_timer_rect,
     compute_visualizer_dock_rects,
+    evaluate_info_ticker_frame,
+    format_hour_minute,
+    format_japanese_date,
     resolve_big_screen_panel_rects,
     snap_panel_rect,
     snap_panel_resize,
@@ -334,7 +339,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         )
         self.assertEqual(
             set(resolved.keys()),
-            {"keyboard", "mouse", "timer", "vertical_log", "horizontal_log"},
+            {"keyboard", "mouse", "timer", "info", "vertical_log", "horizontal_log"},
         )
         self.assertEqual(resolved["mouse"][:2], (960, 270))
         self.assertEqual(resolved["vertical_log"][:2], (0, 0))
@@ -390,32 +395,35 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             show_mouse=True,
             show_gamepad=True,
             show_timer=True,
+            show_info=True,
             edit_mode=True,
-            custom_positions={"keyboard": [0.1, 0.5], "timer": [0.25, 0.85]},
+            custom_positions={"keyboard": [0.1, 0.5], "timer": [0.25, 0.85], "info": [0.2, 0.9]},
             custom_sizes={
                 "keyboard": [0.4, 0.25],
                 "mouse": [0.01, 0.01],  # 最小サイズへクランプ
                 "timer": [0.01, 0.01],  # 最小サイズへクランプ
+                "info": [0.01, 0.01],  # 最小サイズへクランプ
             },
         )
         self.assertEqual(resolved["keyboard"], (192, 540, 768, 270))
         self.assertEqual(resolved["mouse"][2:], BIG_SCREEN_PANEL_MIN_SIZES["mouse"])
         self.assertEqual(resolved["timer"][2:], BIG_SCREEN_PANEL_MIN_SIZES["timer"])
+        self.assertEqual(resolved["info"][2:], BIG_SCREEN_PANEL_MIN_SIZES["info"])
 
     def test_lock_toggle_preserves_panel_sizes_and_positions_when_devices_hidden(self) -> None:
-        """一部デバイスやタイマーを OFF にしてロックしても表示中パネルのサイズ・位置が変わらないこと。"""
+        """一部デバイスやタイマー・情報パネルを OFF にしてロックしても表示中パネルのサイズ・位置が変わらないこと。"""
         combos = (
-            (True, True, False, True),
-            (True, False, True, False),
-            (False, True, True, True),
-            (True, False, False, False),
-            (False, True, False, True),
-            (False, False, True, False),
-            (False, False, False, True),
+            (True, True, False, True, False),
+            (True, False, True, False, True),
+            (False, True, True, True, True),
+            (True, False, False, False, False),
+            (False, True, False, True, False),
+            (False, False, True, False, True),
+            (False, False, False, True, True),
         )
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440)):
             for layout in ("vertical", "horizontal", "both"):
-                for show_kb, show_ms, show_gp, show_tm in combos:
+                for show_kb, show_ms, show_gp, show_tm, show_in in combos:
                     unlocked = resolve_big_screen_panel_rects(
                         screen_w,
                         screen_h,
@@ -425,6 +433,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                         show_mouse=show_ms,
                         show_gamepad=show_gp,
                         show_timer=show_tm,
+                        show_info=show_in,
                         edit_mode=True,
                         custom_positions={"mouse": [0.25, 0.78]},
                     )
@@ -437,19 +446,25 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                         show_mouse=show_ms,
                         show_gamepad=show_gp,
                         show_timer=show_tm,
+                        show_info=show_in,
                         edit_mode=False,
                         custom_positions={"mouse": [0.25, 0.78]},
                     )
                     self.assertIn("timer", unlocked)
+                    self.assertIn("info", unlocked)
                     if show_tm:
                         self.assertIn("timer", locked)
                     else:
                         self.assertNotIn("timer", locked)
+                    if show_in:
+                        self.assertIn("info", locked)
+                    else:
+                        self.assertNotIn("info", locked)
                     for pid, lrect in locked.items():
                         self.assertEqual(
                             lrect,
                             unlocked[pid],
-                            f"Mismatch on lock for {pid} ({screen_w}x{screen_h}, {layout}, {(show_kb, show_ms, show_gp, show_tm)})",
+                            f"Mismatch on lock for {pid} ({screen_w}x{screen_h}, {layout}, {(show_kb, show_ms, show_gp, show_tm, show_in)})",
                         )
 
     def test_wait_timer_state_start_restart_and_stop(self) -> None:
@@ -494,7 +509,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
 
     def test_big_screen_timer_rect_fits_gap_without_overlapping_other_panels(self) -> None:
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
-            # 既定レイアウトで他パネル（keyboard / mouse / gamepad / horizontal_log / vertical_log）と重ならないこと
+            # 既定レイアウトで他パネル（keyboard / mouse / gamepad / info / horizontal_log / vertical_log）と重ならないこと
             rects = resolve_big_screen_panel_rects(
                 screen_w,
                 screen_h,
@@ -504,6 +519,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                 show_mouse=True,
                 show_gamepad=True,
                 show_timer=True,
+                show_info=True,
                 edit_mode=False,
             )
             tx, ty, tw, th = rects["timer"]
@@ -526,6 +542,75 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                 self.assertFalse(
                     overlap_x > 0 and overlap_y > 0,
                     f"Timer {(tx, ty, tw, th)} overlaps {other_id} {(ox, oy, ow, oh)} on {screen_w}x{screen_h}",
+                )
+
+    def test_info_ticker_fade_cycle_with_and_without_free_text(self) -> None:
+        # 2026-12-06 は日曜日
+        sample_dt = datetime(2026, 12, 6, 7, 56, 30)
+        self.assertEqual(format_japanese_date(sample_dt), "2026/12/06 (日)")
+        self.assertEqual(format_hour_minute(sample_dt), "07:56")
+        # 曜日全 7 パターン確認
+        self.assertEqual(format_japanese_date(datetime(2026, 12, 7, 0, 0)), "2026/12/07 (月)")
+        self.assertEqual(format_japanese_date(datetime(2026, 12, 12, 0, 0)), "2026/12/12 (土)")
+
+        # 1. 自由記入欄が空欄（または空白のみ）→ 年月日と時分の 2 項目のみ交互表示
+        f0 = evaluate_info_ticker_frame(0.0, now_dt=sample_dt, free_text="   ", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        self.assertEqual((f0.slide_kind, f0.text, f0.slide_count, f0.alpha, f0.animating), ("date", "2026/12/06 (日)", 2, 1.0, False))
+
+        # フェードアウト中 (u=3.25)
+        f_out = evaluate_info_ticker_frame(3.25, now_dt=sample_dt, free_text="", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        self.assertEqual(f_out.slide_kind, "date")
+        self.assertTrue(f_out.animating)
+        self.assertAlmostEqual(f_out.alpha, 0.5, places=3)
+
+        # フェードイン中 (u=3.75) → 次のスライド（時分）へ切り替わる
+        f_in = evaluate_info_ticker_frame(3.75, now_dt=sample_dt, free_text="", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        self.assertEqual((f_in.slide_kind, f_in.text), ("time", "07:56"))
+        self.assertTrue(f_in.animating)
+        self.assertAlmostEqual(f_in.alpha, 0.5, places=3)
+
+        # 2 スロット後（t=8.0）は date へループし memo は出現しない
+        f_wrap = evaluate_info_ticker_frame(8.0, now_dt=sample_dt, free_text="", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        self.assertEqual((f_wrap.slide_kind, f_wrap.slide_index, f_wrap.slide_count), ("date", 0, 2))
+
+        # 2. 自由記入欄あり → date → time → memo の 3 項目をフェード交互表示
+        m_date = evaluate_info_ticker_frame(0.5, now_dt=sample_dt, free_text="  固定募集  ", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        m_time = evaluate_info_ticker_frame(4.5, now_dt=sample_dt, free_text="  固定募集  ", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        m_memo = evaluate_info_ticker_frame(8.5, now_dt=sample_dt, free_text="  固定募集  ", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        m_loop = evaluate_info_ticker_frame(12.5, now_dt=sample_dt, free_text="  固定募集  ", hold_sec=3.0, fade_out_sec=0.5, fade_in_sec=0.5)
+        self.assertEqual((m_date.slide_kind, m_date.slide_count), ("date", 3))
+        self.assertEqual((m_time.slide_kind, m_time.slide_count), ("time", 3))
+        self.assertEqual((m_memo.slide_kind, m_memo.text, m_memo.slide_index, m_memo.slide_count), ("memo", "固定募集", 2, 3))
+        self.assertEqual((m_loop.slide_kind, m_loop.slide_index), ("date", 0))
+
+    def test_big_screen_info_rect_fits_gap_without_overlapping_other_panels(self) -> None:
+        for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            rects = resolve_big_screen_panel_rects(
+                screen_w,
+                screen_h,
+                preferred_log_width=420,
+                log_layout="both",
+                show_keyboard=True,
+                show_mouse=True,
+                show_gamepad=True,
+                show_timer=True,
+                show_info=True,
+                edit_mode=False,
+            )
+            ix, iy, iw, ih = rects["info"]
+            self.assertEqual((ix, iy, iw, ih), compute_big_screen_info_rect(screen_w, screen_h))
+            self.assertGreaterEqual(iw, BIG_SCREEN_PANEL_MIN_SIZES["info"][0])
+            self.assertGreaterEqual(ih, BIG_SCREEN_PANEL_MIN_SIZES["info"][1])
+            self.assertAlmostEqual(ix / screen_w, 0.207, delta=0.006)
+            self.assertAlmostEqual(iy / screen_h, 0.906, delta=0.006)
+            for other_id, (ox, oy, ow, oh) in rects.items():
+                if other_id == "info":
+                    continue
+                overlap_x = min(ix + iw, ox + ow) - max(ix, ox)
+                overlap_y = min(iy + ih, oy + oh) - max(iy, oy)
+                self.assertFalse(
+                    overlap_x > 0 and overlap_y > 0,
+                    f"Info {(ix, iy, iw, ih)} overlaps {other_id} {(ox, oy, ow, oh)} on {screen_w}x{screen_h}",
                 )
 
 

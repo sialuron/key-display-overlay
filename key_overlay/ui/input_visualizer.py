@@ -14,6 +14,7 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -27,6 +28,7 @@ from ..visualizer_state import (
     KEYBOARD_75_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
+    InfoTickerFrame,
     InputVisualizerState,
     KeycapDef,
     WaitTimerState,
@@ -1398,4 +1400,249 @@ def paint_wait_timer_card(
 
     painter.restore()
     return (toggle_rect, start_rect, stop_rect)
+
+
+def _fit_single_line_font(
+    family: str,
+    text: str,
+    *,
+    max_width: float,
+    start_pt: float,
+    min_pt: float,
+) -> tuple[QFont, bool]:
+    """指定幅に収まる単一行太字フォントを返す。下限でも収まらない場合は `(font, False)`。"""
+    pt = max(min_pt, start_pt)
+    font = QFont(family)
+    font.setWeight(QFont.Weight.Bold)
+    font.setPointSizeF(pt)
+    if not text:
+        return (font, True)
+    fm = QFontMetricsF(font)
+    adv = fm.horizontalAdvance(text)
+    if adv <= max_width or adv <= 0.0:
+        return (font, True)
+    scaled = pt * (max_width / adv) * 0.96
+    if scaled >= min_pt:
+        font.setPointSizeF(scaled)
+        return (font, True)
+    font.setPointSizeF(min_pt)
+    return (font, False)
+
+
+def paint_info_ticker_card(
+    painter: QPainter,
+    card_rect: QRect,
+    frame: InfoTickerFrame,
+    *,
+    theme: ThemePalette | None = None,
+    is_on: bool = True,
+    edit_mode: bool = False,
+    hovered_toggle: bool = False,
+    hovered_edit: bool = False,
+    hovered_device: str | None = None,
+    dragging_device: str | None = None,
+    opacity: float = 0.92,
+    font_family: str = "Segoe UI",
+) -> tuple[QRect | None, QRect | None]:
+    """大画面モードの情報パネル（年月日／時分／自由記入欄のフェード交互表示）を描画する。
+
+    戻り値は `(toggle_rect, edit_btn_rect)`（編集中のみボタン矩形を返す）。
+    """
+    active_theme = theme or get_theme(None)
+    base_opacity = max(0.35, min(1.0, float(opacity)))
+    card_opacity = base_opacity if is_on else base_opacity * 0.34
+    fade_alpha = max(0.0, min(1.0, float(frame.alpha)))
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+    # カード外枠（背景・ボーダー）
+    painter.save()
+    painter.setOpacity(card_opacity)
+
+    rf = QRectF(card_rect)
+    path = QPainterPath()
+    path.addRoundedRect(rf, 10, 10)
+
+    grad = QLinearGradient(rf.left(), rf.top(), rf.left(), rf.bottom())
+    grad.setColorAt(0.0, QColor(active_theme.card_bg_top))
+    grad.setColorAt(1.0, QColor(active_theme.card_bg_bottom))
+    painter.fillPath(path, grad)
+
+    painter.setPen(QPen(QColor(active_theme.card_border), 1.15))
+    painter.drawPath(path)
+
+    # ヘッダー（ロック ON/OFF で高さが変わらないよう edit_mode に依存させない）
+    header_h = max(14.0, min(19.0, rf.height() * 0.21))
+    header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
+    painter.setFont(header_font)
+
+    dot_r = 2.6
+    dot_x = rf.left() + 8.0
+    dot_y = rf.top() + 2.5 + (header_h - dot_r * 2.0) * 0.5
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(active_theme.accent))
+    painter.drawEllipse(QRectF(dot_x, dot_y, dot_r * 2.0, dot_r * 2.0))
+
+    # フェード連動のセクション見出し（DATE / TIME / MEMO）
+    if fade_alpha > 0.01:
+        painter.save()
+        painter.setOpacity(card_opacity * fade_alpha)
+        painter.setPen(QColor(active_theme.card_title))
+        painter.drawText(
+            QRectF(dot_x + 8.0, rf.top() + 2.0, max(24.0, rf.width() - 60.0), header_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            frame.title,
+        )
+        painter.restore()
+
+    # メインテキスト領域（フェードアウト → フェードインで切り替え）
+    body_pad_x = max(6.0, min(10.0, rf.width() * 0.045))
+    body_top = rf.top() + header_h + 1.0
+    body_bottom = rf.bottom() - 11.0
+    body_h = max(16.0, body_bottom - body_top)
+    body_w = max(24.0, rf.width() - body_pad_x * 2.0)
+    body_rect = QRectF(rf.left() + body_pad_x, body_top, body_w, body_h)
+
+    if fade_alpha > 0.01 and frame.text:
+        painter.save()
+        painter.setOpacity(card_opacity * fade_alpha)
+        if frame.slide_kind == "time":
+            t_font, _ = _fit_single_line_font(
+                "Consolas",
+                frame.text,
+                max_width=body_w,
+                start_pt=max(11.0, min(42.0, body_h * 0.64)),
+                min_pt=9.0,
+            )
+            painter.setFont(t_font)
+            painter.setPen(
+                QColor(active_theme.accent_soft if not active_theme.is_light else active_theme.accent_strong)
+            )
+            painter.drawText(body_rect, Qt.AlignmentFlag.AlignCenter, frame.text)
+        elif frame.slide_kind == "date":
+            d_font, _ = _fit_single_line_font(
+                "Consolas",
+                frame.text,
+                max_width=body_w,
+                start_pt=max(9.0, min(28.0, body_h * 0.44)),
+                min_pt=7.5,
+            )
+            painter.setFont(d_font)
+            painter.setPen(QColor(active_theme.text_primary))
+            painter.drawText(body_rect, Qt.AlignmentFlag.AlignCenter, frame.text)
+        else:
+            m_font, fits_single = _fit_single_line_font(
+                font_family,
+                frame.text,
+                max_width=body_w,
+                start_pt=max(9.0, min(26.0, body_h * 0.44)),
+                min_pt=9.0,
+            )
+            painter.setPen(QColor(active_theme.text_primary))
+            if fits_single:
+                painter.setFont(m_font)
+                painter.drawText(body_rect, Qt.AlignmentFlag.AlignCenter, frame.text)
+            else:
+                wrap_font = QFont(font_family)
+                wrap_font.setWeight(QFont.Weight.Bold)
+                wrap_font.setPointSizeF(max(7.5, min(14.0, body_h * 0.30)))
+                painter.setFont(wrap_font)
+                painter.drawText(
+                    body_rect,
+                    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                    frame.text,
+                )
+        painter.restore()
+
+    # 下部スライドインジケータードット（2 項目または 3 項目）
+    dot_count = max(1, int(frame.slide_count))
+    dot_spacing = 8.5
+    ind_r = 2.0
+    total_dots_w = (dot_count - 1) * dot_spacing
+    start_dot_x = rf.center().x() - total_dots_w * 0.5
+    ind_y = rf.bottom() - 5.5
+    painter.setPen(Qt.PenStyle.NoPen)
+    for i in range(dot_count):
+        cx = start_dot_x + i * dot_spacing
+        is_cur = i == frame.slide_index
+        painter.setBrush(
+            QColor(active_theme.accent) if is_cur else QColor(active_theme.surface_border)
+        )
+        r = ind_r * (1.15 if is_cur else 0.85)
+        painter.drawEllipse(QPointF(cx, ind_y), r, r)
+
+    painter.restore()
+
+    toggle_rect: QRect | None = None
+    edit_btn_rect: QRect | None = None
+    if edit_mode:
+        if not is_on:
+            painter.save()
+            painter.setOpacity(max(0.85, base_opacity))
+            _paint_hidden_card_overlay(
+                painter,
+                rf,
+                "INFO",
+                theme=active_theme,
+                font_family=font_family,
+            )
+            painter.restore()
+
+        if dragging_device == "info" or hovered_device == "info":
+            painter.save()
+            painter.setOpacity(1.0)
+            hl_path = QPainterPath()
+            hl_path.addRoundedRect(rf.adjusted(1.0, 1.0, -1.0, -1.0), 10, 10)
+            pen_style = Qt.PenStyle.SolidLine if dragging_device == "info" else Qt.PenStyle.DashLine
+            pen_w = 2.2 if dragging_device == "info" else 1.5
+            painter.setPen(QPen(QColor(active_theme.accent), pen_w, pen_style))
+            painter.drawPath(hl_path)
+            painter.restore()
+
+        # 右下リサイズグリップ（編集中のみ）
+        painter.save()
+        painter.setOpacity(0.95)
+        painter.setPen(QPen(QColor(active_theme.accent), 1.8))
+        rx2 = card_rect.right() - 3
+        ry2 = card_rect.bottom() - 3
+        painter.drawLine(rx2 - 9, ry2, rx2, ry2 - 9)
+        painter.drawLine(rx2 - 4, ry2, rx2, ry2 - 4)
+        painter.restore()
+
+        painter.save()
+        painter.setOpacity(1.0)
+        toggle_rect = _paint_card_toggle_button(
+            painter,
+            card_rect,
+            is_on=is_on,
+            hovered=hovered_toggle,
+            font_family=font_family,
+        )
+
+        # ON/OFF ボタンの左隣に自由記入欄の［✎ 編集］ボタンを配置
+        edit_label = "✎ 編集" if card_rect.width() >= 156 else "✎"
+        edit_w = 46 if card_rect.width() >= 156 else 22
+        edit_h = 18
+        edit_x = toggle_rect.left() - edit_w - 4
+        if edit_x >= card_rect.left() + 36:
+            edit_btn_rect = QRect(edit_x, card_rect.top() + 3, edit_w, edit_h)
+            e_rf = QRectF(edit_btn_rect)
+            e_path = QPainterPath()
+            e_path.addRoundedRect(e_rf, 5, 5)
+            e_bg = QColor(217, 119, 6, 245) if hovered_edit else QColor(180, 83, 9, 225)
+            e_border = QColor("#FDE68A") if hovered_edit else QColor("#FCD34D")
+            painter.fillPath(e_path, e_bg)
+            painter.setPen(QPen(e_border, 1.2))
+            painter.drawPath(e_path)
+            e_font = QFont(font_family, 8, QFont.Weight.Bold)
+            painter.setFont(e_font)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(e_rf, Qt.AlignmentFlag.AlignCenter, edit_label)
+        painter.restore()
+
+    painter.restore()
+    return (toggle_rect, edit_btn_rect)
+
 

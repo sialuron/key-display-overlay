@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import math
 from pathlib import Path
 import queue
@@ -31,7 +32,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon, QWidget
 
 from ..config import (
     FONT_SIZE_MAX,
@@ -55,6 +56,7 @@ from ..visualizer_state import (
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
+    evaluate_info_ticker_frame,
     resolve_big_screen_panel_rects,
     snap_panel_rect,
     snap_panel_resize,
@@ -69,6 +71,7 @@ from ..win32_window import (
 )
 from .input_visualizer import (
     compute_timer_button_rects,
+    paint_info_ticker_card,
     paint_input_visualizer_dock,
     paint_timer_buttons,
     paint_wait_timer_card,
@@ -513,6 +516,7 @@ class KeyOverlayWindow(QWidget):
         self._idle_flush_started_at: float | None = None
         self._last_timer_second = -1
         self._last_wait_timer_tenth = -1
+        self._last_info_signature: tuple[str, str, int] = ("", "", -1)
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
         self._quit_btn_rect = QRect()
@@ -525,6 +529,7 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_reset_rect = QRect()
         self._timer_start_rect = QRect()
         self._timer_stop_rect = QRect()
+        self._info_edit_rect = QRect()
         self._big_panel_rects: dict[str, tuple[int, int, int, int]] = {}
         self._dragging_panel_id: str | None = None
         self._panel_drag_offset = QPoint()
@@ -756,6 +761,7 @@ class KeyOverlayWindow(QWidget):
             show_mouse=self.config.big_screen_show_mouse,
             show_gamepad=self.config.big_screen_show_gamepad,
             show_timer=self.config.big_screen_show_timer,
+            show_info=self.config.big_screen_show_info,
             edit_mode=(not self._click_through),
             custom_positions=self.config.big_screen_panel_positions,
             custom_sizes=self.config.big_screen_panel_sizes,
@@ -813,6 +819,23 @@ class KeyOverlayWindow(QWidget):
         self._last_wait_timer_tenth = -1
         self._sync_timer_controls()
         self.update()
+
+    def _on_edit_info_text(self) -> None:
+        """情報パネルの自由記入欄を編集するダイアログを開く。"""
+        dlg = QInputDialog()
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        dlg.setWindowTitle("情報パネル 自由記入欄")
+        dlg.setLabelText(
+            "交互表示に追加する自由記入テキストを入力してください。\n"
+            "（空欄にすると年月日と時分のみをフェード交互表示します）"
+        )
+        dlg.setTextValue(self.config.big_screen_info_text)
+        dlg.resize(440, dlg.sizeHint().height())
+        if dlg.exec():
+            self.config.big_screen_info_text = dlg.textValue().strip()[:120]
+            self._last_info_signature = ("", "", -1)
+            self._save_config_safely()
+            self.update()
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
         btn_x = self.x() + self.width() - _FLOATING_BAR_WIDTH - 8
@@ -885,6 +908,8 @@ class KeyOverlayWindow(QWidget):
             self.config.big_screen_show_gamepad = visible
         elif device == "timer":
             self.config.big_screen_show_timer = visible
+        elif device == "info":
+            self.config.big_screen_show_info = visible
         act = self._big_dev_actions.get(device)
         if act is not None and act.isChecked() != visible:
             act.setChecked(visible)
@@ -901,6 +926,8 @@ class KeyOverlayWindow(QWidget):
             self._set_big_screen_device_visibility("gamepad", not self.config.big_screen_show_gamepad)
         elif device == "timer":
             self._set_big_screen_device_visibility("timer", not self.config.big_screen_show_timer)
+        elif device == "info":
+            self._set_big_screen_device_visibility("info", not self.config.big_screen_show_info)
 
     def _set_big_screen_log_layout(self, layout: str) -> None:
         normalized = layout if layout in ("vertical", "horizontal", "both") else "vertical"
@@ -984,6 +1011,7 @@ class KeyOverlayWindow(QWidget):
             ("mouse", "マウス（サイドボタン付き）を表示", self.config.big_screen_show_mouse),
             ("gamepad", "ゲームパッド（Xbox配置）を表示", self.config.big_screen_show_gamepad),
             ("timer", "待機タイマーを表示", self.config.big_screen_show_timer),
+            ("info", "情報パネル（日付・時刻・自由記入）を表示", self.config.big_screen_show_info),
         ):
             act_dev = QAction(dev_label, self)
             act_dev.setCheckable(True)
@@ -993,6 +1021,10 @@ class KeyOverlayWindow(QWidget):
             )
             big_dev_menu.addAction(act_dev)
             self._big_dev_actions[dev_key] = act_dev
+        big_dev_menu.addSeparator()
+        act_edit_info_text = QAction("情報パネルの自由記入欄を編集...", self)
+        act_edit_info_text.triggered.connect(self._on_edit_info_text)
+        big_dev_menu.addAction(act_edit_info_text)
 
         big_layout_menu = menu.addMenu("大画面ログ配置")
         self._big_log_layout_group = QActionGroup(self)
@@ -1474,6 +1506,19 @@ class KeyOverlayWindow(QWidget):
                 self._last_wait_timer_tenth = cur_tenth
                 wait_timer_ticked = True
 
+        # 情報パネル（年月日／時分／自由記入）のフェードアニメーションおよび分・日付変化チェック
+        info_ticked = False
+        if self.config.big_screen_mode and (self.config.big_screen_show_info or not self._click_through):
+            info_frame = evaluate_info_ticker_frame(
+                now - self._session_started_at,
+                now_dt=datetime.now(),
+                free_text=self.config.big_screen_info_text,
+            )
+            info_sig = (info_frame.slide_kind, info_frame.text, int(round(info_frame.alpha * 100)))
+            if info_frame.animating or info_sig != self._last_info_signature:
+                self._last_info_signature = info_sig
+                info_ticked = True
+
         if (
             changed
             or has_active_hold
@@ -1482,6 +1527,7 @@ class KeyOverlayWindow(QWidget):
             or viz_anim_active
             or timer_ticked
             or wait_timer_ticked
+            or info_ticked
         ):
             self.update()
 
@@ -1497,6 +1543,16 @@ class KeyOverlayWindow(QWidget):
                 keep_window_topmost(int(self._timer_controls.winId()))
 
     # --- 配置調整モード時のドラッグ移動・リサイズ・フォントサイズ変更 ---
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if self._click_through or event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.config.big_screen_mode:
+            pos = event.position().toPoint()
+            if self._hit_test_big_screen_panel(pos) == "info":
+                self._on_edit_info_text()
+                return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if self._click_through:
             return
@@ -1544,6 +1600,9 @@ class KeyOverlayWindow(QWidget):
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
                     return
+            if self.config.big_screen_mode and self._info_edit_rect.contains(pos):
+                self._on_edit_info_text()
+                return
             if self.config.big_screen_mode and self.config.big_screen_show_timer:
                 if self._timer_start_rect.contains(pos):
                     self._on_timer_start_or_restart()
@@ -1587,7 +1646,7 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel(self, pos: QPoint) -> str | None:
         """大画面モードで指定座標に含まれるドラッグ対象パネル ID を前面優先で返す。"""
-        for pid in ("timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -1600,7 +1659,7 @@ class KeyOverlayWindow(QWidget):
         """大画面モードで指定座標がパネルの辺／角リサイズ領域内なら `(panel_id, edges)` を返す。"""
         edge_pad = 8
         corner_pad = 16
-        for pid in ("timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -1769,6 +1828,9 @@ class KeyOverlayWindow(QWidget):
                     hovered = f"viz_{dev_key}"
                     self.setCursor(Qt.CursorShape.PointingHandCursor)
                     break
+            if hovered is None and self.config.big_screen_mode and self._info_edit_rect.contains(pos):
+                hovered = "info_edit"
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
             if hovered is None and self.config.big_screen_mode and self.config.big_screen_show_timer:
                 if self._timer_start_rect.contains(pos):
                     hovered = "timer_start"
@@ -1894,6 +1956,7 @@ class KeyOverlayWindow(QWidget):
                 show_mouse=self.config.big_screen_show_mouse,
                 show_gamepad=self.config.big_screen_show_gamepad,
                 show_timer=self.config.big_screen_show_timer,
+                show_info=self.config.big_screen_show_info,
                 edit_mode=(not self._click_through),
                 custom_positions=self.config.big_screen_panel_positions,
                 custom_sizes=self.config.big_screen_panel_sizes,
@@ -2247,6 +2310,34 @@ class KeyOverlayWindow(QWidget):
             self._timer_start_rect = QRect()
             self._timer_stop_rect = QRect()
 
+        # --- 大画面モード時: 情報パネル（年月日／時分／自由記入フェード交互表示）を描画 ---
+        if self.config.big_screen_mode and "info" in panel_rects:
+            ix, iy, iw, ih = panel_rects["info"]
+            info_frame = evaluate_info_ticker_frame(
+                now - self._session_started_at,
+                now_dt=datetime.now(),
+                free_text=self.config.big_screen_info_text,
+            )
+            info_toggle_rect, info_edit_rect = paint_info_ticker_card(
+                painter,
+                QRect(ix, iy, iw, ih),
+                info_frame,
+                theme=theme,
+                is_on=self.config.big_screen_show_info,
+                edit_mode=(not self._click_through),
+                hovered_toggle=(self._hovered_btn == "viz_info"),
+                hovered_edit=(self._hovered_btn == "info_edit"),
+                hovered_device=self._hovered_panel_id,
+                dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
+                opacity=self.config.opacity,
+                font_family=self.config.font_family,
+            )
+            if info_toggle_rect is not None:
+                self._viz_toggle_rects["info"] = info_toggle_rect
+            self._info_edit_rect = info_edit_rect if info_edit_rect is not None else QRect()
+        else:
+            self._info_edit_rect = QRect()
+
         # ドラッグ・リサイズ中のマグネット吸着ガイド線を最前面に描画
         if (
             not self._click_through
@@ -2321,6 +2412,7 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
         self._log_layout_reset_rect = QRect()
+        self._info_edit_rect = QRect()
         self._hovered_btn = None
         self._hovered_panel_id = None
 

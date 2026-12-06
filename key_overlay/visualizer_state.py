@@ -8,6 +8,7 @@ GUI フレームワーク（PySide6）に依存しない純粋 Python ロジッ�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import math
 import time
 
@@ -523,9 +524,124 @@ BIG_SCREEN_PANEL_MIN_SIZES: dict[str, tuple[int, int]] = {
     "mouse": (64, 92),
     "gamepad": (120, 88),
     "timer": (136, 56),
+    "info": (124, 54),
     "horizontal_log": (220, 86),
     "vertical_log": (260, 220),
 }
+
+
+JAPANESE_WEEKDAYS: tuple[str, ...] = ("月", "火", "水", "木", "金", "土", "日")
+
+
+@dataclass(frozen=True)
+class InfoTickerFrame:
+    """情報パネル（年月日／時分／自由記入欄）の 1 フレーム描画状態。"""
+
+    slide_kind: str  # "date" | "time" | "memo"
+    title: str
+    text: str
+    alpha: float  # 0.0〜1.0（フェードアウト→フェードイン）
+    slide_index: int
+    slide_count: int
+    animating: bool
+
+
+def format_japanese_date(dt: datetime) -> str:
+    """ローカル日時を `YYYY/MM/DD (曜)` 形式にフォーマットする。"""
+    weekday_jp = JAPANESE_WEEKDAYS[dt.weekday() % 7]
+    return f"{dt.year:04d}/{dt.month:02d}/{dt.day:02d} ({weekday_jp})"
+
+
+def format_hour_minute(dt: datetime) -> str:
+    """ローカル日時を `HH:MM` 形式にフォーマットする。"""
+    return f"{dt.hour:02d}:{dt.minute:02d}"
+
+
+def evaluate_info_ticker_frame(
+    elapsed_sec: float,
+    *,
+    now_dt: datetime,
+    free_text: str = "",
+    hold_sec: float = 3.6,
+    fade_out_sec: float = 0.45,
+    fade_in_sec: float = 0.45,
+) -> InfoTickerFrame:
+    """経過秒数から、フェードアウト→フェードインで交互表示する現在フレームを計算する。
+
+    - 自由記入欄が空欄の場合は `年月日（曜日）` と `時分` の 2 項目のみ交互表示する。
+    - 自由記入欄に文字がある場合は `年月日（曜日）` → `時分` → `自由記入欄` の 3 項目を交互表示する。
+    """
+    slides: list[tuple[str, str, str]] = [
+        ("date", "DATE", format_japanese_date(now_dt)),
+        ("time", "TIME", format_hour_minute(now_dt)),
+    ]
+    cleaned_memo = str(free_text or "").strip()
+    if cleaned_memo:
+        slides.append(("memo", "MEMO", cleaned_memo))
+
+    count = len(slides)
+    h_sec = max(0.2, float(hold_sec))
+    fo_sec = max(0.05, float(fade_out_sec))
+    fi_sec = max(0.05, float(fade_in_sec))
+    slot_sec = h_sec + fo_sec + fi_sec
+
+    t = max(0.0, float(elapsed_sec))
+    slot_idx = int(t // slot_sec) % count
+    u = t % slot_sec
+
+    if u < h_sec:
+        active_idx = slot_idx
+        alpha = 1.0
+        animating = False
+    elif u < h_sec + fo_sec:
+        p = max(0.0, min(1.0, (u - h_sec) / fo_sec))
+        eased = p * p * (3.0 - 2.0 * p)
+        active_idx = slot_idx
+        alpha = max(0.0, 1.0 - eased)
+        animating = True
+    else:
+        p = max(0.0, min(1.0, (u - h_sec - fo_sec) / fi_sec))
+        eased = p * p * (3.0 - 2.0 * p)
+        active_idx = (slot_idx + 1) % count
+        alpha = min(1.0, eased)
+        animating = True
+
+    kind, title, text = slides[active_idx]
+    return InfoTickerFrame(
+        slide_kind=kind,
+        title=title,
+        text=text,
+        alpha=alpha,
+        slide_index=active_idx,
+        slide_count=count,
+        animating=animating,
+    )
+
+
+def compute_big_screen_info_rect(
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int, int, int]:
+    """大画面モードの情報パネル（日付・時刻・自由記入）矩形 `(x, y, w, h)` を計算する。
+
+    左下 HP/PP バーと下部武器パレットの間の空き領域（x≈20.7%〜29.6%, y≈90.6%〜98.3%）に配置する。
+    """
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+
+    x = int(round(safe_w * 0.207))
+    w = max(124, int(round(safe_w * 0.089)))
+    if x + w > safe_w - 8:
+        x = max(8, safe_w - 8 - w)
+    if x + w > safe_w - 8:
+        w = max(110, safe_w - 8 - x)
+
+    y = int(round(safe_h * 0.906))
+    h = max(54, min(160, int(round(safe_h * 0.077))))
+    if y + h > safe_h - 6:
+        y = max(8, safe_h - 6 - h)
+
+    return (x, y, w, h)
 
 
 class WaitTimerState:
@@ -750,6 +866,7 @@ def resolve_big_screen_panel_rects(
     show_gamepad: bool,
     edit_mode: bool,
     show_timer: bool = True,
+    show_info: bool = True,
     custom_positions: dict[str, list[float]] | None = None,
     custom_sizes: dict[str, list[float]] | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
@@ -801,6 +918,9 @@ def resolve_big_screen_panel_rects(
             safe_h,
             max_right=timer_max_right,
         )
+
+    if edit_mode or show_info:
+        rects["info"] = compute_big_screen_info_rect(safe_w, safe_h)
 
     # 1. カスタムサイズ（正規化幅・高）を安全にクランプ適用
     if custom_sizes:
