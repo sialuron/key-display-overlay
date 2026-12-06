@@ -51,6 +51,7 @@ from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import (
     InputVisualizerState,
     SnapGuide,
+    WaitTimerState,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
@@ -66,7 +67,12 @@ from ..win32_window import (
     is_target_exe_active,
     keep_window_topmost,
 )
-from .input_visualizer import paint_input_visualizer_dock
+from .input_visualizer import (
+    compute_timer_button_rects,
+    paint_input_visualizer_dock,
+    paint_timer_buttons,
+    paint_wait_timer_card,
+)
 from .preset_dialog import PresetEditorDialog
 from .streamer_dialog import StreamerModeDialog
 
@@ -344,6 +350,128 @@ class LockToggleOverlayButton(QWidget):
         painter.end()
 
 
+class WaitTimerFloatingControls(QWidget):
+    """ロック中でもゲームからフォーカスを奪わずクリック可能な待機タイマー操作ボタン群。
+
+    大画面モードのロック中（クリック貫通中）にタイマーカード下部の
+    ［スタート / 0から再開］［ストップ］ボタン位置へぴったり重ねて配置する。
+    """
+
+    def __init__(
+        self,
+        *,
+        font_family: str,
+        theme: ThemePalette,
+        on_start: Callable[[], None],
+        on_stop: Callable[[], None],
+        on_context_menu: Callable[[QPoint], None],
+    ) -> None:
+        super().__init__()
+        self._font_family = font_family
+        self._theme = theme
+        self._on_start = on_start
+        self._on_stop = on_stop
+        self._on_context_menu = on_context_menu
+        self._running = False
+        self._opacity = 0.92
+        self._start_rect = QRect(0, 0, 80, 22)
+        self._stop_rect = QRect(84, 0, 56, 22)
+        self._hovered_btn: str | None = None
+
+        self.setWindowTitle("NGS Key Display Timer Controls")
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setMouseTracking(True)
+        self.setToolTip(
+            "スタート / 0から再開: 押すと 0 から計測開始（計測中に再押下で 0 リセット再開）\n"
+            "ストップ: 現在の経過時間を保持して停止"
+        )
+
+    def set_layout_and_state(
+        self,
+        *,
+        global_rect: QRect,
+        start_rect: QRect,
+        stop_rect: QRect,
+        running: bool,
+        theme: ThemePalette,
+        opacity: float,
+    ) -> None:
+        geom_changed = self.geometry() != global_rect
+        state_changed = (
+            self._start_rect != start_rect
+            or self._stop_rect != stop_rect
+            or self._running != running
+            or self._theme.theme_id != theme.theme_id
+            or abs(self._opacity - opacity) > 1e-4
+        )
+        self._start_rect = QRect(start_rect)
+        self._stop_rect = QRect(stop_rect)
+        self._running = bool(running)
+        self._theme = theme
+        self._opacity = float(opacity)
+        if geom_changed:
+            self.setGeometry(global_rect)
+        if geom_changed or state_changed:
+            self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_floating_button_style(int(self.winId()))
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        hovered: str | None = None
+        if self._start_rect.contains(pos):
+            hovered = "timer_start"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._stop_rect.contains(pos):
+            hovered = "timer_stop"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        if hovered != self._hovered_btn:
+            self._hovered_btn = hovered
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        if self._hovered_btn is not None:
+            self._hovered_btn = None
+            self.update()
+        self.unsetCursor()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position().toPoint()
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._start_rect.contains(pos):
+                self._on_start()
+            elif self._stop_rect.contains(pos):
+                self._on_stop()
+        elif event.button() == Qt.MouseButton.RightButton:
+            self._on_context_menu(event.globalPosition().toPoint())
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        paint_timer_buttons(
+            painter,
+            self._start_rect,
+            self._stop_rect,
+            theme=self._theme,
+            running=self._running,
+            hovered_btn=self._hovered_btn,
+            font_family=self._font_family,
+            opacity=self._opacity,
+        )
+        painter.end()
+
+
 class KeyOverlayWindow(QWidget):
     """最前面・背景透過・クリック透過で格ゲー風キー履歴を描画するウィンドウ。"""
 
@@ -362,6 +490,7 @@ class KeyOverlayWindow(QWidget):
         self._theme: ThemePalette = get_theme(self.config.theme)
         self.engine = KeyHistoryEngine(config)
         self.visualizer_state = InputVisualizerState()
+        self.wait_timer = WaitTimerState()
         self.preset_manager = PresetManager(presets_dir)
         self._active_preset: ActionPreset | None = self.preset_manager.get(
             self.config.active_preset
@@ -383,6 +512,7 @@ class KeyOverlayWindow(QWidget):
         self._last_input_at = self._session_started_at
         self._idle_flush_started_at: float | None = None
         self._last_timer_second = -1
+        self._last_wait_timer_tenth = -1
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
         self._quit_btn_rect = QRect()
@@ -393,6 +523,8 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
         self._log_layout_reset_rect = QRect()
+        self._timer_start_rect = QRect()
+        self._timer_stop_rect = QRect()
         self._big_panel_rects: dict[str, tuple[int, int, int, int]] = {}
         self._dragging_panel_id: str | None = None
         self._panel_drag_offset = QPoint()
@@ -418,6 +550,13 @@ class KeyOverlayWindow(QWidget):
             on_toggle=self._on_lock_button_clicked,
             on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
+            on_context_menu=self._on_lock_button_context_menu,
+        )
+        self._timer_controls = WaitTimerFloatingControls(
+            font_family=self.config.font_family,
+            theme=self._theme,
+            on_start=self._on_timer_start_or_restart,
+            on_stop=self._on_timer_stop,
             on_context_menu=self._on_lock_button_context_menu,
         )
         self._refresh_streamer_target_state(force=True)
@@ -536,9 +675,11 @@ class KeyOverlayWindow(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
         self._lock_button.hide()
+        self._timer_controls.hide()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._lock_button.close()
+        self._timer_controls.close()
         super().closeEvent(event)
 
     def _sync_layout_metrics(self) -> None:
@@ -603,6 +744,76 @@ class KeyOverlayWindow(QWidget):
             theme=self._theme,
         )
 
+    def _resolve_current_big_screen_panel_rects(self) -> dict[str, tuple[int, int, int, int]]:
+        if not self.config.big_screen_mode:
+            return {}
+        return resolve_big_screen_panel_rects(
+            self.width(),
+            self.height(),
+            preferred_log_width=self.config.big_screen_log_width,
+            log_layout=self.config.big_screen_log_layout,
+            show_keyboard=self.config.big_screen_show_keyboard,
+            show_mouse=self.config.big_screen_show_mouse,
+            show_gamepad=self.config.big_screen_show_gamepad,
+            show_timer=self.config.big_screen_show_timer,
+            edit_mode=(not self._click_through),
+            custom_positions=self.config.big_screen_panel_positions,
+            custom_sizes=self.config.big_screen_panel_sizes,
+        )
+
+    def _sync_timer_controls(self, *, show: bool = False) -> None:
+        """大画面ロック中に待機タイマーの操作ボタンをカード下部へ同期配置する。"""
+        panel_rects = self._resolve_current_big_screen_panel_rects()
+        timer_tuple = panel_rects.get("timer")
+        should_show = bool(
+            self._click_through
+            and self.config.big_screen_mode
+            and self.config.big_screen_show_timer
+            and (show or self.isVisible())
+            and timer_tuple is not None
+        )
+        if not should_show or timer_tuple is None:
+            if self._timer_controls.isVisible():
+                self._timer_controls.hide()
+            return
+
+        tx, ty, tw, th = timer_tuple
+        start_rect, stop_rect = compute_timer_button_rects(QRect(tx, ty, tw, th))
+        union = start_rect.united(stop_rect)
+        local_start = start_rect.translated(-union.x(), -union.y())
+        local_stop = stop_rect.translated(-union.x(), -union.y())
+        global_rect = QRect(
+            self.x() + union.x(),
+            self.y() + union.y(),
+            union.width(),
+            union.height(),
+        )
+        self._timer_controls.set_layout_and_state(
+            global_rect=global_rect,
+            start_rect=local_start,
+            stop_rect=local_stop,
+            running=self.wait_timer.running,
+            theme=self._theme,
+            opacity=self.config.opacity,
+        )
+        if not self._timer_controls.isVisible():
+            self._timer_controls.show()
+        keep_window_topmost(int(self._timer_controls.winId()))
+
+    def _on_timer_start_or_restart(self) -> None:
+        now = time.monotonic()
+        self.wait_timer.start_or_restart(now)
+        self._last_wait_timer_tenth = 0
+        self._sync_timer_controls()
+        self.update()
+
+    def _on_timer_stop(self) -> None:
+        now = time.monotonic()
+        self.wait_timer.stop(now)
+        self._last_wait_timer_tenth = -1
+        self._sync_timer_controls()
+        self.update()
+
     def _sync_lock_button(self, *, show: bool = False) -> None:
         btn_x = self.x() + self.width() - _FLOATING_BAR_WIDTH - 8
         btn_y = self.y() + 8
@@ -612,6 +823,7 @@ class KeyOverlayWindow(QWidget):
             if not self._lock_button.isVisible():
                 self._lock_button.show()
             keep_window_topmost(int(self._lock_button.winId()))
+        self._sync_timer_controls(show=show)
 
     def _on_lock_button_clicked(self) -> None:
         next_edit = self._click_through
@@ -671,9 +883,12 @@ class KeyOverlayWindow(QWidget):
             self.config.big_screen_show_mouse = visible
         elif device == "gamepad":
             self.config.big_screen_show_gamepad = visible
+        elif device == "timer":
+            self.config.big_screen_show_timer = visible
         act = self._big_dev_actions.get(device)
         if act is not None and act.isChecked() != visible:
             act.setChecked(visible)
+        self._sync_timer_controls()
         self._save_config_safely()
         self.update()
 
@@ -684,6 +899,8 @@ class KeyOverlayWindow(QWidget):
             self._set_big_screen_device_visibility("mouse", not self.config.big_screen_show_mouse)
         elif device == "gamepad":
             self._set_big_screen_device_visibility("gamepad", not self.config.big_screen_show_gamepad)
+        elif device == "timer":
+            self._set_big_screen_device_visibility("timer", not self.config.big_screen_show_timer)
 
     def _set_big_screen_log_layout(self, layout: str) -> None:
         normalized = layout if layout in ("vertical", "horizontal", "both") else "vertical"
@@ -705,6 +922,7 @@ class KeyOverlayWindow(QWidget):
             return
         self.config.big_screen_panel_positions.clear()
         self.config.big_screen_panel_sizes.clear()
+        self._sync_timer_controls()
         self._save_config_safely()
         self.update()
 
@@ -765,6 +983,7 @@ class KeyOverlayWindow(QWidget):
             ("keyboard", "キーボード（75%・Fキー付き）を表示", self.config.big_screen_show_keyboard),
             ("mouse", "マウス（サイドボタン付き）を表示", self.config.big_screen_show_mouse),
             ("gamepad", "ゲームパッド（Xbox配置）を表示", self.config.big_screen_show_gamepad),
+            ("timer", "待機タイマーを表示", self.config.big_screen_show_timer),
         ):
             act_dev = QAction(dev_label, self)
             act_dev.setCheckable(True)
@@ -1127,6 +1346,7 @@ class KeyOverlayWindow(QWidget):
         if act is not None and not act.isChecked():
             act.setChecked(True)
         self._sync_floating_controls_state()
+        self._sync_timer_controls()
         self._save_config_safely()
         self.update()
 
@@ -1139,6 +1359,7 @@ class KeyOverlayWindow(QWidget):
     def _on_quit(self) -> None:
         self._save_geometry_and_config()
         self._lock_button.close()
+        self._timer_controls.close()
         self._tray.hide()
         app = QApplication.instance()
         if app is not None:
@@ -1245,6 +1466,14 @@ class KeyOverlayWindow(QWidget):
                 self._last_timer_second = elapsed_sec
                 timer_ticked = True
 
+        # 待機タイマー（0.1秒単位）の更新チェック
+        wait_timer_ticked = False
+        if self.config.big_screen_mode and self.wait_timer.running:
+            cur_tenth = int(self.wait_timer.elapsed(now) * 10.0)
+            if cur_tenth != self._last_wait_timer_tenth:
+                self._last_wait_timer_tenth = cur_tenth
+                wait_timer_ticked = True
+
         if (
             changed
             or has_active_hold
@@ -1252,6 +1481,7 @@ class KeyOverlayWindow(QWidget):
             or flush_active
             or viz_anim_active
             or timer_ticked
+            or wait_timer_ticked
         ):
             self.update()
 
@@ -1263,6 +1493,8 @@ class KeyOverlayWindow(QWidget):
                 keep_window_topmost(int(self.winId()))
             if self._lock_button.isVisible():
                 keep_window_topmost(int(self._lock_button.winId()))
+            if self._timer_controls.isVisible():
+                keep_window_topmost(int(self._timer_controls.winId()))
 
     # --- 配置調整モード時のドラッグ移動・リサイズ・フォントサイズ変更 ---
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -1312,6 +1544,13 @@ class KeyOverlayWindow(QWidget):
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
                     return
+            if self.config.big_screen_mode and self.config.big_screen_show_timer:
+                if self._timer_start_rect.contains(pos):
+                    self._on_timer_start_or_restart()
+                    return
+                if self._timer_stop_rect.contains(pos):
+                    self._on_timer_stop()
+                    return
             if self.config.big_screen_mode:
                 # 大画面モード編集中: まずパネルの辺・角リサイズ、それ以外は移動ドラッグを開始
                 resize_hit = self._hit_test_big_screen_panel_resize(pos)
@@ -1348,7 +1587,7 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel(self, pos: QPoint) -> str | None:
         """大画面モードで指定座標に含まれるドラッグ対象パネル ID を前面優先で返す。"""
-        for pid in ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -1361,7 +1600,7 @@ class KeyOverlayWindow(QWidget):
         """大画面モードで指定座標がパネルの辺／角リサイズ領域内なら `(panel_id, edges)` を返す。"""
         edge_pad = 8
         corner_pad = 16
-        for pid in ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -1530,6 +1769,13 @@ class KeyOverlayWindow(QWidget):
                     hovered = f"viz_{dev_key}"
                     self.setCursor(Qt.CursorShape.PointingHandCursor)
                     break
+            if hovered is None and self.config.big_screen_mode and self.config.big_screen_show_timer:
+                if self._timer_start_rect.contains(pos):
+                    hovered = "timer_start"
+                    self.setCursor(Qt.CursorShape.PointingHandCursor)
+                elif self._timer_stop_rect.contains(pos):
+                    hovered = "timer_stop"
+                    self.setCursor(Qt.CursorShape.PointingHandCursor)
             if hovered is None:
                 if self.config.big_screen_mode:
                     resize_hit = self._hit_test_big_screen_panel_resize(pos)
@@ -1647,6 +1893,7 @@ class KeyOverlayWindow(QWidget):
                 show_keyboard=self.config.big_screen_show_keyboard,
                 show_mouse=self.config.big_screen_show_mouse,
                 show_gamepad=self.config.big_screen_show_gamepad,
+                show_timer=self.config.big_screen_show_timer,
                 edit_mode=(not self._click_through),
                 custom_positions=self.config.big_screen_panel_positions,
                 custom_sizes=self.config.big_screen_panel_sizes,
@@ -1969,6 +2216,36 @@ class KeyOverlayWindow(QWidget):
             )
         else:
             self._viz_toggle_rects = {}
+
+        # --- 大画面モード時: 待機タイマーカードを描画 ---
+        if self.config.big_screen_mode and "timer" in panel_rects:
+            tx, ty, tw, th = panel_rects["timer"]
+            timer_card_rect = QRect(tx, ty, tw, th)
+            timer_toggle_rect, self._timer_start_rect, self._timer_stop_rect = paint_wait_timer_card(
+                painter,
+                timer_card_rect,
+                self.wait_timer,
+                theme=theme,
+                is_on=self.config.big_screen_show_timer,
+                edit_mode=(not self._click_through),
+                hovered_toggle=(self._hovered_btn == "viz_timer"),
+                hovered_device=self._hovered_panel_id,
+                dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
+                hovered_timer_btn=(
+                    self._hovered_btn
+                    if self._hovered_btn in ("timer_start", "timer_stop")
+                    else None
+                ),
+                paint_buttons=not (self._click_through and self._timer_controls.isVisible()),
+                opacity=self.config.opacity,
+                font_family=self.config.font_family,
+                now=now,
+            )
+            if timer_toggle_rect is not None:
+                self._viz_toggle_rects["timer"] = timer_toggle_rect
+        else:
+            self._timer_start_rect = QRect()
+            self._timer_stop_rect = QRect()
 
         # ドラッグ・リサイズ中のマグネット吸着ガイド線を最前面に描画
         if (

@@ -522,9 +522,87 @@ BIG_SCREEN_PANEL_MIN_SIZES: dict[str, tuple[int, int]] = {
     "keyboard": (220, 84),
     "mouse": (64, 92),
     "gamepad": (120, 88),
+    "timer": (136, 56),
     "horizontal_log": (220, 86),
     "vertical_log": (260, 220),
 }
+
+
+class WaitTimerState:
+    """一定時間の待機計測用タイマー（スタート／0リセット再スタート／ストップ）。"""
+
+    def __init__(self) -> None:
+        self._running: bool = False
+        self._started_at: float = 0.0
+        self._stopped_elapsed: float = 0.0
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def start_or_restart(self, now: float) -> None:
+        """停止中なら 0 からスタート、計測中でも 0 にリセットして即再スタートする。"""
+        self._running = True
+        self._started_at = float(now)
+        self._stopped_elapsed = 0.0
+
+    def stop(self, now: float) -> None:
+        """計測中なら現在の経過時間を保持して停止する。"""
+        if not self._running:
+            return
+        self._stopped_elapsed = max(0.0, float(now) - self._started_at)
+        self._running = False
+
+    def reset(self) -> None:
+        """経過時間を 0 に戻して停止する。"""
+        self._running = False
+        self._started_at = 0.0
+        self._stopped_elapsed = 0.0
+
+    def elapsed(self, now: float) -> float:
+        if self._running:
+            return max(0.0, float(now) - self._started_at)
+        return max(0.0, self._stopped_elapsed)
+
+    def format_time(self, now: float) -> str:
+        total = self.elapsed(now)
+        if total >= 3600.0:
+            sec_i = int(total)
+            hrs = sec_i // 3600
+            mins = (sec_i % 3600) // 60
+            secs = sec_i % 60
+            return f"{hrs}:{mins:02d}:{secs:02d}"
+        tenths = int(total * 10.0)
+        mins = tenths // 600
+        secs = (tenths % 600) // 10
+        tenth = tenths % 10
+        return f"{mins:02d}:{secs:02d}.{tenth}"
+
+
+def compute_big_screen_timer_rect(
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int, int, int]:
+    """大画面モードの待機タイマーパネル矩形 `(x, y, w, h)` を計算する。
+
+    左下 HP/PP バーと下部武器パレットの間の空き領域（x≈20.3%〜28.9%, y≈91.65%〜98.1%）に配置する。
+    """
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+
+    x = int(round(safe_w * 0.203))
+    w = max(136, int(round(safe_w * 0.086)))
+    if x + w > safe_w - 8:
+        w = max(120, safe_w - 8 - x)
+    if x + w > safe_w - 8:
+        x = max(8, safe_w - 8 - w)
+
+    y = int(round(safe_h * 0.9165))
+    h = max(56, min(140, int(round(safe_h * 0.0645))))
+    if y + h > safe_h - 6:
+        y = max(8, safe_h - 6 - h)
+
+    return (x, y, w, h)
 
 
 def snap_panel_resize(
@@ -668,6 +746,7 @@ def resolve_big_screen_panel_rects(
     show_mouse: bool,
     show_gamepad: bool,
     edit_mode: bool,
+    show_timer: bool = True,
     custom_positions: dict[str, list[float]] | None = None,
     custom_sizes: dict[str, list[float]] | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
@@ -711,6 +790,9 @@ def resolve_big_screen_panel_rects(
             include_hidden=edit_mode,
         )
         rects.update(dock_rects)
+
+    if edit_mode or show_timer:
+        rects["timer"] = compute_big_screen_timer_rect(safe_w, safe_h)
 
     # 1. カスタムサイズ（正規化幅・高）を安全にクランプ適用
     if custom_sizes:

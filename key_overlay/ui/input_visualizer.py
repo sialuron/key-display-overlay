@@ -29,6 +29,7 @@ from ..visualizer_state import (
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
     KeycapDef,
+    WaitTimerState,
     compute_visualizer_dock_rects,
 )
 
@@ -1144,3 +1145,257 @@ def _paint_dpad(
         painter.fillPath(p, _blend_color(idle_col, active_col, g_val))
         painter.setPen(QPen(_blend_color(border_idle, QColor(theme.text_on_accent), g_val), 1.0))
         painter.drawPath(p)
+
+
+def compute_timer_button_rects(card_rect: QRect) -> tuple[QRect, QRect]:
+    """待機タイマーカード下部の［スタート/0再開］［ストップ］ボタン矩形を返す。"""
+    pad_x = max(5, min(9, int(round(card_rect.width() * 0.032))))
+    pad_bottom = max(4, min(7, int(round(card_rect.height() * 0.065))))
+    btn_h = max(18, min(30, int(round(card_rect.height() * 0.30))))
+    gap = 4 if card_rect.width() < 200 else 5
+
+    inner_w = max(40, card_rect.width() - pad_x * 2)
+    start_w = max(20, int(round((inner_w - gap) * 0.58)))
+    stop_w = max(18, inner_w - gap - start_w)
+
+    btn_y = card_rect.y() + card_rect.height() - pad_bottom - btn_h
+    start_x = card_rect.x() + pad_x
+    stop_x = start_x + start_w + gap
+    return (
+        QRect(start_x, btn_y, start_w, btn_h),
+        QRect(stop_x, btn_y, stop_w, btn_h),
+    )
+
+
+def paint_timer_buttons(
+    painter: QPainter,
+    start_rect: QRect,
+    stop_rect: QRect,
+    *,
+    theme: ThemePalette,
+    running: bool,
+    hovered_btn: str | None = None,
+    font_family: str = "Segoe UI",
+    opacity: float = 0.92,
+) -> None:
+    """待機タイマーの［スタート/0から再開］と［ストップ］ボタンを描画する。
+
+    編集モード時はオーバーレイ本体、ロック時は独立フローティング操作ウィジェットの双方から
+    同じ関数で描画することで、ロック ON/OFF 時の見た目と文字サイズを完全一致させる。
+    """
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    painter.setOpacity(max(0.35, min(1.0, float(opacity))))
+
+    btn_font = QFont(font_family)
+    btn_font.setPointSizeF(max(7.0, min(10.5, start_rect.height() * 0.37)))
+    btn_font.setWeight(QFont.Weight.Bold)
+    painter.setFont(btn_font)
+
+    # 1. スタート / 0から再開ボタン
+    s_rf = QRectF(start_rect).adjusted(0.5, 0.5, -0.5, -0.5)
+    s_path = QPainterPath()
+    s_path.addRoundedRect(s_rf, 5.0, 5.0)
+    s_hover = hovered_btn == "timer_start"
+    s_bg = QColor(theme.accent_strong)
+    if s_hover:
+        s_bg = s_bg.darker(110) if theme.is_light else s_bg.lighter(116)
+    s_border = QColor(theme.accent_soft if not theme.is_light else theme.accent)
+    s_fg = QColor(theme.text_on_accent)
+    if running:
+        s_label = "↻ 0から再開" if start_rect.width() >= 96 else "↻ 0再開"
+    else:
+        s_label = "▶ スタート" if start_rect.width() >= 88 else "▶ 開始"
+
+    painter.fillPath(s_path, s_bg)
+    painter.setPen(QPen(s_border, 1.25 if s_hover else 1.05))
+    painter.drawPath(s_path)
+    painter.setPen(s_fg)
+    painter.drawText(s_rf, Qt.AlignmentFlag.AlignCenter, s_label)
+
+    # 2. ストップボタン
+    p_rf = QRectF(stop_rect).adjusted(0.5, 0.5, -0.5, -0.5)
+    p_path = QPainterPath()
+    p_path.addRoundedRect(p_rf, 5.0, 5.0)
+    p_hover = hovered_btn == "timer_stop"
+    if running:
+        p_bg = QColor(239, 68, 68, 240) if p_hover else QColor(220, 38, 38, 218)
+        p_border = QColor("#FCA5A5")
+        p_fg = QColor("#FFFFFF")
+    else:
+        p_bg = QColor(theme.key_idle_bg)
+        if p_hover:
+            p_bg = p_bg.darker(108) if theme.is_light else p_bg.lighter(120)
+        p_border = QColor(theme.accent) if p_hover else QColor(theme.surface_border)
+        p_fg = QColor(theme.text_secondary if p_hover else theme.text_muted)
+    p_label = "■ ストップ" if stop_rect.width() >= 72 else "■ 停止"
+
+    painter.fillPath(p_path, p_bg)
+    painter.setPen(QPen(p_border, 1.2 if p_hover else 1.0))
+    painter.drawPath(p_path)
+    painter.setPen(p_fg)
+    painter.drawText(p_rf, Qt.AlignmentFlag.AlignCenter, p_label)
+
+    painter.restore()
+
+
+def paint_wait_timer_card(
+    painter: QPainter,
+    card_rect: QRect,
+    timer_state: WaitTimerState,
+    *,
+    theme: ThemePalette | None = None,
+    is_on: bool = True,
+    edit_mode: bool = False,
+    hovered_toggle: bool = False,
+    hovered_device: str | None = None,
+    dragging_device: str | None = None,
+    hovered_timer_btn: str | None = None,
+    paint_buttons: bool = True,
+    opacity: float = 0.92,
+    font_family: str = "Segoe UI",
+    now: float = 0.0,
+) -> tuple[QRect | None, QRect, QRect]:
+    """大画面モードの待機タイマーカードを描画し、`(toggle_rect, start_rect, stop_rect)` を返す。"""
+    active_theme = theme or get_theme(None)
+    base_opacity = max(0.35, min(1.0, float(opacity)))
+    start_rect, stop_rect = compute_timer_button_rects(card_rect)
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+    # カード本体（非表示設定の編集時は半透明化）
+    painter.save()
+    painter.setOpacity(base_opacity if is_on else base_opacity * 0.34)
+
+    rf = QRectF(card_rect)
+    path = QPainterPath()
+    path.addRoundedRect(rf, 10, 10)
+
+    grad = QLinearGradient(rf.left(), rf.top(), rf.left(), rf.bottom())
+    grad.setColorAt(0.0, QColor(active_theme.card_bg_top))
+    grad.setColorAt(1.0, QColor(active_theme.card_bg_bottom))
+    painter.fillPath(path, grad)
+
+    border_col = (
+        _blend_color(QColor(active_theme.card_border), QColor(active_theme.accent), 0.55)
+        if timer_state.running
+        else QColor(active_theme.card_border)
+    )
+    painter.setPen(QPen(border_col, 1.25 if timer_state.running else 1.15))
+    painter.drawPath(path)
+
+    # ヘッダー（ロック ON/OFF で高さ・フォントサイズが変わらないよう edit_mode に依存させない）
+    header_h = max(14.0, min(19.0, rf.height() * 0.21))
+    header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
+    painter.setFont(header_font)
+
+    text_x = rf.left() + 8.0
+    if timer_state.running:
+        dot_r = 2.8
+        dot_y = rf.top() + 2.5 + (header_h - dot_r * 2.0) * 0.5
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#10B981") if active_theme.is_light else QColor("#34D399"))
+        painter.drawEllipse(QRectF(text_x, dot_y, dot_r * 2.0, dot_r * 2.0))
+        text_x += 8.5
+
+    painter.setPen(QColor(active_theme.card_title))
+    painter.drawText(
+        QRectF(text_x, rf.top() + 2.0, max(20.0, rf.width() - 52.0), header_h),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        "TIMER",
+    )
+
+    # 経過時間デジタル表示（中央揃え・Consolas 太字）
+    time_text = timer_state.format_time(now)
+    elapsed_val = timer_state.elapsed(now)
+    readout_top = rf.top() + header_h + 1.0
+    readout_bottom = float(start_rect.y()) - 2.0
+    readout_h = max(14.0, readout_bottom - readout_top)
+    readout_pad_x = max(5.0, min(9.0, rf.width() * 0.032))
+    readout_w = max(24.0, rf.width() - readout_pad_x * 2.0)
+    readout_rect = QRectF(rf.left() + readout_pad_x, readout_top, readout_w, readout_h)
+
+    pt_from_h = readout_h * 0.56
+    pt_from_w = readout_w / (max(7, len(time_text)) * 0.86)
+    readout_pt = max(9.0, min(38.0, pt_from_h, pt_from_w))
+    readout_font = QFont("Consolas")
+    readout_font.setPointSizeF(readout_pt)
+    readout_font.setWeight(QFont.Weight.Bold)
+    painter.setFont(readout_font)
+
+    if timer_state.running:
+        time_col = QColor(active_theme.accent_soft if not active_theme.is_light else active_theme.accent_strong)
+    elif elapsed_val > 0.0:
+        time_col = QColor(active_theme.text_primary)
+    else:
+        time_col = QColor(active_theme.text_secondary)
+    painter.setPen(time_col)
+    painter.drawText(readout_rect, Qt.AlignmentFlag.AlignCenter, time_text)
+
+    painter.restore()
+
+    # 下部［スタート/0再開］［ストップ］ボタン（ロック時は独立フローティング側で描画する場合あり）
+    if paint_buttons:
+        paint_timer_buttons(
+            painter,
+            start_rect,
+            stop_rect,
+            theme=active_theme,
+            running=timer_state.running,
+            hovered_btn=hovered_timer_btn if is_on else None,
+            font_family=font_family,
+            opacity=base_opacity if is_on else base_opacity * 0.34,
+        )
+
+    toggle_rect: QRect | None = None
+    if edit_mode:
+        if not is_on:
+            painter.save()
+            painter.setOpacity(max(0.85, base_opacity))
+            _paint_hidden_card_overlay(
+                painter,
+                rf,
+                "TIMER",
+                theme=active_theme,
+                font_family=font_family,
+            )
+            painter.restore()
+
+        if dragging_device == "timer" or hovered_device == "timer":
+            painter.save()
+            painter.setOpacity(1.0)
+            hl_path = QPainterPath()
+            hl_path.addRoundedRect(rf.adjusted(1.0, 1.0, -1.0, -1.0), 10, 10)
+            pen_style = Qt.PenStyle.SolidLine if dragging_device == "timer" else Qt.PenStyle.DashLine
+            pen_w = 2.2 if dragging_device == "timer" else 1.5
+            painter.setPen(QPen(QColor(active_theme.accent), pen_w, pen_style))
+            painter.drawPath(hl_path)
+            painter.restore()
+
+        # 右下リサイズグリップ（編集中のみ）
+        painter.save()
+        painter.setOpacity(0.95)
+        painter.setPen(QPen(QColor(active_theme.accent), 1.8))
+        rx2 = card_rect.right() - 3
+        ry2 = card_rect.bottom() - 3
+        painter.drawLine(rx2 - 9, ry2, rx2, ry2 - 9)
+        painter.drawLine(rx2 - 4, ry2, rx2, ry2 - 4)
+        painter.restore()
+
+        painter.save()
+        painter.setOpacity(1.0)
+        toggle_rect = _paint_card_toggle_button(
+            painter,
+            card_rect,
+            is_on=is_on,
+            hovered=hovered_toggle,
+            font_family=font_family,
+        )
+        painter.restore()
+
+    painter.restore()
+    return (toggle_rect, start_rect, stop_rect)
+

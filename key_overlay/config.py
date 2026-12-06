@@ -26,7 +26,7 @@ BIG_SCREEN_LOG_WIDTH_MIN = 300
 BIG_SCREEN_LOG_WIDTH_MAX = 640
 BIG_SCREEN_LOG_LAYOUTS = ("vertical", "horizontal", "both")
 DEFAULT_BIG_SCREEN_LOG_LAYOUT = "both"
-BIG_SCREEN_PANEL_IDS = ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log")
+BIG_SCREEN_PANEL_IDS = ("keyboard", "mouse", "gamepad", "timer", "horizontal_log", "vertical_log")
 
 
 def compute_row_height_for_font(font_size: int) -> int:
@@ -86,6 +86,7 @@ class OverlayConfig:
     big_screen_show_keyboard: bool = True
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
+    big_screen_show_timer: bool = True
     big_screen_panel_positions: dict[str, list[float]] = field(default_factory=dict)
     big_screen_panel_sizes: dict[str, list[float]] = field(default_factory=dict)
 
@@ -168,6 +169,7 @@ class OverlayConfig:
         self.big_screen_show_keyboard = bool(self.big_screen_show_keyboard)
         self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
         self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)
+        self.big_screen_show_timer = bool(self.big_screen_show_timer)
         cleaned_positions: dict[str, list[float]] = {}
         if isinstance(self.big_screen_panel_positions, dict):
             for panel_id, coords in self.big_screen_panel_positions.items():

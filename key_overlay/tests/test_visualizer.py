@@ -11,9 +11,11 @@ from key_overlay.visualizer_state import (
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
+    WaitTimerState,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
+    compute_big_screen_timer_rect,
     compute_visualizer_dock_rects,
     resolve_big_screen_panel_rects,
     snap_panel_rect,
@@ -330,7 +332,10 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                 "horizontal_log": [0.95, 0.95],  # 画面内に収まるようクランプ
             },
         )
-        self.assertEqual(set(resolved.keys()), {"keyboard", "mouse", "vertical_log", "horizontal_log"})
+        self.assertEqual(
+            set(resolved.keys()),
+            {"keyboard", "mouse", "timer", "vertical_log", "horizontal_log"},
+        )
         self.assertEqual(resolved["mouse"][:2], (960, 270))
         self.assertEqual(resolved["vertical_log"][:2], (0, 0))
         hx, hy, hw, hh = resolved["horizontal_log"]
@@ -384,29 +389,33 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             show_keyboard=True,
             show_mouse=True,
             show_gamepad=True,
+            show_timer=True,
             edit_mode=True,
-            custom_positions={"keyboard": [0.1, 0.5]},
+            custom_positions={"keyboard": [0.1, 0.5], "timer": [0.25, 0.85]},
             custom_sizes={
                 "keyboard": [0.4, 0.25],
                 "mouse": [0.01, 0.01],  # 最小サイズへクランプ
+                "timer": [0.01, 0.01],  # 最小サイズへクランプ
             },
         )
         self.assertEqual(resolved["keyboard"], (192, 540, 768, 270))
         self.assertEqual(resolved["mouse"][2:], BIG_SCREEN_PANEL_MIN_SIZES["mouse"])
+        self.assertEqual(resolved["timer"][2:], BIG_SCREEN_PANEL_MIN_SIZES["timer"])
 
     def test_lock_toggle_preserves_panel_sizes_and_positions_when_devices_hidden(self) -> None:
-        """一部デバイスを OFF にしてロックしても表示中パネルのサイズ・位置が変わらないこと。"""
+        """一部デバイスやタイマーを OFF にしてロックしても表示中パネルのサイズ・位置が変わらないこと。"""
         combos = (
-            (True, True, False),
-            (True, False, True),
-            (False, True, True),
-            (True, False, False),
-            (False, True, False),
-            (False, False, True),
+            (True, True, False, True),
+            (True, False, True, False),
+            (False, True, True, True),
+            (True, False, False, False),
+            (False, True, False, True),
+            (False, False, True, False),
+            (False, False, False, True),
         )
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440)):
             for layout in ("vertical", "horizontal", "both"):
-                for show_kb, show_ms, show_gp in combos:
+                for show_kb, show_ms, show_gp, show_tm in combos:
                     unlocked = resolve_big_screen_panel_rects(
                         screen_w,
                         screen_h,
@@ -415,6 +424,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                         show_keyboard=show_kb,
                         show_mouse=show_ms,
                         show_gamepad=show_gp,
+                        show_timer=show_tm,
                         edit_mode=True,
                         custom_positions={"mouse": [0.25, 0.78]},
                     )
@@ -426,15 +436,94 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                         show_keyboard=show_kb,
                         show_mouse=show_ms,
                         show_gamepad=show_gp,
+                        show_timer=show_tm,
                         edit_mode=False,
                         custom_positions={"mouse": [0.25, 0.78]},
                     )
+                    self.assertIn("timer", unlocked)
+                    if show_tm:
+                        self.assertIn("timer", locked)
+                    else:
+                        self.assertNotIn("timer", locked)
                     for pid, lrect in locked.items():
                         self.assertEqual(
                             lrect,
                             unlocked[pid],
-                            f"Mismatch on lock for {pid} ({screen_w}x{screen_h}, {layout}, {(show_kb, show_ms, show_gp)})",
+                            f"Mismatch on lock for {pid} ({screen_w}x{screen_h}, {layout}, {(show_kb, show_ms, show_gp, show_tm)})",
                         )
+
+    def test_wait_timer_state_start_restart_and_stop(self) -> None:
+        tm = WaitTimerState()
+        self.assertFalse(tm.running)
+        self.assertEqual(tm.elapsed(100.0), 0.0)
+        self.assertEqual(tm.format_time(100.0), "00:00.0")
+
+        # スタート押下 → 0 からカウント開始
+        tm.start_or_restart(100.0)
+        self.assertTrue(tm.running)
+        self.assertAlmostEqual(tm.elapsed(112.35), 12.35, places=6)
+        self.assertEqual(tm.format_time(112.35), "00:12.3")
+
+        # 計測中に再度スタート押下 → 0 にリセットして即再スタート
+        tm.start_or_restart(115.0)
+        self.assertTrue(tm.running)
+        self.assertAlmostEqual(tm.elapsed(115.0), 0.0, places=6)
+        self.assertEqual(tm.format_time(115.0), "00:00.0")
+        self.assertEqual(tm.format_time(180.42), "01:05.4")
+
+        # ストップ押下 → 経過時間を保持して停止
+        tm.stop(180.42)
+        self.assertFalse(tm.running)
+        self.assertAlmostEqual(tm.elapsed(250.0), 65.42, places=6)
+        self.assertEqual(tm.format_time(250.0), "01:05.4")
+
+        # 停止中に再度ストップを押しても保持時間は変わらない
+        tm.stop(260.0)
+        self.assertAlmostEqual(tm.elapsed(270.0), 65.42, places=6)
+
+        # 停止状態から再度スタート押下 → 0 にリセットして再スタート
+        tm.start_or_restart(300.0)
+        self.assertTrue(tm.running)
+        self.assertEqual(tm.format_time(300.0), "00:00.0")
+        # 1時間以上は H:MM:SS 形式で表示
+        self.assertEqual(tm.format_time(300.0 + 3665.4), "1:01:05")
+
+        tm.reset()
+        self.assertFalse(tm.running)
+        self.assertEqual(tm.format_time(400.0), "00:00.0")
+
+    def test_big_screen_timer_rect_fits_gap_without_overlapping_other_panels(self) -> None:
+        for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            tx, ty, tw, th = compute_big_screen_timer_rect(screen_w, screen_h)
+            self.assertGreaterEqual(tw, BIG_SCREEN_PANEL_MIN_SIZES["timer"][0])
+            self.assertGreaterEqual(th, BIG_SCREEN_PANEL_MIN_SIZES["timer"][1])
+            self.assertGreaterEqual(tx, 0)
+            self.assertGreaterEqual(ty, 0)
+            self.assertLessEqual(tx + tw, screen_w)
+            self.assertLessEqual(ty + th, screen_h)
+
+            # 既定レイアウトで他パネル（keyboard / mouse / gamepad / horizontal_log / vertical_log）と重ならないこと
+            rects = resolve_big_screen_panel_rects(
+                screen_w,
+                screen_h,
+                preferred_log_width=420,
+                log_layout="both",
+                show_keyboard=True,
+                show_mouse=True,
+                show_gamepad=True,
+                show_timer=True,
+                edit_mode=False,
+            )
+            self.assertEqual(rects["timer"], (tx, ty, tw, th))
+            for other_id, (ox, oy, ow, oh) in rects.items():
+                if other_id == "timer":
+                    continue
+                overlap_x = min(tx + tw, ox + ow) - max(tx, ox)
+                overlap_y = min(ty + th, oy + oh) - max(ty, oy)
+                self.assertFalse(
+                    overlap_x > 0 and overlap_y > 0,
+                    f"Timer {(tx, ty, tw, th)} overlaps {other_id} {(ox, oy, ow, oh)} on {screen_w}x{screen_h}",
+                )
 
 
 if __name__ == "__main__":

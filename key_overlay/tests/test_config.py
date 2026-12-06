@@ -149,6 +149,7 @@ class TestConfigAndUtils(unittest.TestCase):
                 big_screen_show_keyboard=True,
                 big_screen_show_mouse=False,
                 big_screen_show_gamepad=True,
+                big_screen_show_timer=False,
             )
             cfg.save(cfg_path)
             loaded = OverlayConfig.load(cfg_path)
@@ -158,17 +159,20 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertTrue(loaded.big_screen_show_keyboard)
             self.assertFalse(loaded.big_screen_show_mouse)
             self.assertTrue(loaded.big_screen_show_gamepad)
+            self.assertFalse(loaded.big_screen_show_timer)
 
             both_cfg = OverlayConfig(
                 big_screen_log_layout="both",
                 big_screen_panel_positions={
                     "keyboard": [0.12, 0.75],
+                    "timer": [0.203, 0.9165],
                     "horizontal_log": [1.5, -0.2],  # [1.0, 0.0] にクランプ
                     "unknown_panel": [0.5, 0.5],  # 不正キーは除外
                     "mouse": [float("nan"), 0.5],  # NaN は除外
                 },
                 big_screen_panel_sizes={
                     "keyboard": [0.35, 0.20],
+                    "timer": [0.09, 0.065],
                     "mouse": [0.001, 2.0],  # [0.02, 1.0] にクランプ
                     "bad_id": [0.2, 0.2],  # 不正キーは除外
                 },
@@ -176,10 +180,12 @@ class TestConfigAndUtils(unittest.TestCase):
             both_cfg.save(cfg_path)
             reloaded_both = OverlayConfig.load(cfg_path)
             self.assertEqual(reloaded_both.big_screen_log_layout, "both")
+            self.assertTrue(reloaded_both.big_screen_show_timer)
             self.assertEqual(
                 reloaded_both.big_screen_panel_positions,
                 {
                     "keyboard": [0.12, 0.75],
+                    "timer": [0.203, 0.9165],
                     "horizontal_log": [1.0, 0.0],
                 },
             )
@@ -187,6 +193,7 @@ class TestConfigAndUtils(unittest.TestCase):
                 reloaded_both.big_screen_panel_sizes,
                 {
                     "keyboard": [0.35, 0.2],
+                    "timer": [0.09, 0.065],
                     "mouse": [0.02, 1.0],
                 },
             )
