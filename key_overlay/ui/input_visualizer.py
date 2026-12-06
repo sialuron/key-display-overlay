@@ -1,7 +1,7 @@
 """大画面モード下部ドックの入力ビジュアライザ描画モジュール（QPainter ベクター描画）。
 
 外部画像アセットや商標ロゴを一切使わず、以下の 3 デバイスをオリジナル描画する:
-- テンキーレス（TKL）キーボード（ファンクション・メイン・ナビゲーション・矢印キー一式、テンキーなし）
+- 70%（71キー）キーボード（メイン＋ナビゲーション＋独立矢印キー、ファンクション行・テンキーなし）
 - サイドボタン付きゲーミングマウス（LMB / RMB / MMB / Wheel↑↓ / MB5・MB4 サイドボタン）
 - Xbox 互換配置ゲームパッド（非対称アナログスティック / 十字キー / A・B・X・Y / LB・RB / LT・RT、中央は汎用インジケーター）
 """
@@ -21,9 +21,9 @@ from PySide6.QtGui import (
 
 from ..models import KeyCategory
 from ..visualizer_state import (
+    KEYBOARD_70_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
-    TKL_KEYBOARD_LAYOUT,
     InputVisualizerState,
     KeycapDef,
     compute_visualizer_dock_rects,
@@ -47,6 +47,7 @@ def _draw_card_frame(
     font_family: str,
     accent: QColor,
     active_dot: bool = False,
+    edit_mode: bool = False,
 ) -> QRectF:
     """各デバイスカード共通の半透明ダークガラス枠を描画し、内側コンテンツ領域を返す。"""
     path = QPainterPath()
@@ -62,22 +63,23 @@ def _draw_card_frame(
     painter.setPen(QPen(border_col, 1.1))
     painter.drawPath(path)
 
-    header_h = max(13.0, min(16.0, rect.height() * 0.10))
-    header_font = QFont(font_family, max(6, int(round(header_h * 0.48))), QFont.Weight.Bold)
+    header_h = max(17.0, min(20.0, rect.height() * 0.13)) if edit_mode else max(13.0, min(16.0, rect.height() * 0.10))
+    header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
     painter.setFont(header_font)
 
     text_x = rect.left() + 9.0
     if active_dot:
         dot_r = 3.0
-        dot_y = rect.top() + 4.0 + (header_h - dot_r * 2.0) * 0.5
+        dot_y = rect.top() + 3.5 + (header_h - dot_r * 2.0) * 0.5
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#34D399"))
         painter.drawEllipse(QRectF(text_x, dot_y, dot_r * 2.0, dot_r * 2.0))
         text_x += 9.0
 
+    title_right_reserve = 52.0 if edit_mode else 18.0
     painter.setPen(QColor(148, 163, 184, 215))
     painter.drawText(
-        QRectF(text_x, rect.top() + 2.5, rect.width() - 18.0, header_h),
+        QRectF(text_x, rect.top() + 2.5, max(20.0, rect.width() - title_right_reserve), header_h),
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
         title,
     )
@@ -93,6 +95,96 @@ def _draw_card_frame(
     )
 
 
+def _paint_hidden_card_overlay(
+    painter: QPainter,
+    card_rect: QRectF,
+    title: str,
+    *,
+    font_family: str,
+) -> None:
+    """ロック解除中に OFF にされたカードへグレーアウト＋大きな「非表示」オーバーレイを描画する。"""
+    path = QPainterPath()
+    path.addRoundedRect(card_rect, 10, 10)
+
+    # カード全体をグレーアウトする半透明マット層
+    painter.fillPath(path, QColor(30, 36, 48, 195))
+    painter.setPen(QPen(QColor(148, 163, 184, 175), 1.4, Qt.PenStyle.DashLine))
+    painter.drawPath(path)
+
+    # 左上タイトルは読める状態で再描画
+    header_h = max(17.0, min(20.0, card_rect.height() * 0.13))
+    header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
+    painter.setFont(header_font)
+    painter.setPen(QColor(148, 163, 184, 215))
+    painter.drawText(
+        QRectF(card_rect.left() + 9.0, card_rect.top() + 2.5, max(20.0, card_rect.width() - 56.0), header_h),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        title,
+    )
+
+    # カード中央に大きく「非表示」を表示
+    body_rect = QRectF(
+        card_rect.left() + 6.0,
+        card_rect.top() + header_h + 4.0,
+        max(20.0, card_rect.width() - 12.0),
+        max(20.0, card_rect.height() - header_h - 10.0),
+    )
+    font_pt = max(12.0, min(28.0, min(body_rect.width() * 0.21, body_rect.height() * 0.28)))
+    big_font = QFont(font_family)
+    big_font.setPointSizeF(font_pt)
+    big_font.setWeight(QFont.Weight.ExtraBold)
+    painter.setFont(big_font)
+
+    # 文字の視認性を高めるドロップシャドウ + 高コントラスト文字
+    painter.setPen(QColor(10, 14, 24, 220))
+    painter.drawText(body_rect.translated(1.5, 1.5), Qt.AlignmentFlag.AlignCenter, "非表示")
+    painter.setPen(QColor(226, 232, 240, 235))
+    painter.drawText(body_rect, Qt.AlignmentFlag.AlignCenter, "非表示")
+
+
+def _paint_card_toggle_button(
+    painter: QPainter,
+    card_rect: QRect,
+    *,
+    is_on: bool,
+    hovered: bool,
+    font_family: str,
+) -> QRect:
+    """ロック解除中に各デバイスカードの右上に表示する ON / OFF 切替ボタンを描画し、ヒット矩形を返す。"""
+    btn_w = int(round(min(44.0, max(32.0, card_rect.width() * 0.36))))
+    btn_h = 18
+    btn_rect = QRect(
+        card_rect.right() - btn_w - 5,
+        card_rect.top() + 3,
+        btn_w,
+        btn_h,
+    )
+    rf = QRectF(btn_rect)
+    path = QPainterPath()
+    path.addRoundedRect(rf, 5, 5)
+
+    if is_on:
+        bg = QColor(16, 185, 129, 245) if hovered else QColor(5, 150, 105, 230)
+        border = QColor("#A7F3D0") if hovered else QColor("#6EE7B7")
+        fg = QColor("#FFFFFF")
+        label = "ON"
+    else:
+        bg = QColor(71, 85, 105, 245) if hovered else QColor(51, 65, 85, 230)
+        border = QColor("#7DD3FC") if hovered else QColor("#94A3B8")
+        fg = QColor("#FFFFFF") if hovered else QColor("#CBD5E1")
+        label = "OFF"
+
+    painter.fillPath(path, bg)
+    painter.setPen(QPen(border, 1.2))
+    painter.drawPath(path)
+
+    btn_font = QFont(font_family, 8, QFont.Weight.Bold)
+    painter.setFont(btn_font)
+    painter.setPen(fg)
+    painter.drawText(rf, Qt.AlignmentFlag.AlignCenter, label)
+    return btn_rect
+
+
 def paint_input_visualizer_dock(
     painter: QPainter,
     area_rect: QRect,
@@ -101,31 +193,52 @@ def paint_input_visualizer_dock(
     show_keyboard: bool = True,
     show_mouse: bool = True,
     show_gamepad: bool = True,
+    edit_mode: bool = False,
+    hovered_toggle_device: str | None = None,
     enable_animations: bool = True,
     opacity: float = 0.92,
     font_family: str = "Segoe UI",
     now: float = 0.0,
 ) -> dict[str, QRect]:
-    """大画面モードの画面左下に入力ビジュアライザ群を描画し、各カード矩形を返す。"""
+    """大画面モードの画面左下に入力ビジュアライザ群を描画する。
+
+    `edit_mode=True`（ロック解除中）は 3 デバイスすべてを表示して右上に ON/OFF ボタンを配置し、
+    OFF のデバイスはグレーアウト＋「非表示」表示にする。戻り値は各 ON/OFF ボタンのヒット矩形辞書。
+    """
     raw_rects = compute_visualizer_dock_rects(
         area_rect.width(),
         area_rect.height(),
         show_keyboard=show_keyboard,
         show_mouse=show_mouse,
         show_gamepad=show_gamepad,
+        include_hidden=edit_mode,
     )
     if not raw_rects:
         return {}
 
+    visibility_map = {
+        "keyboard": show_keyboard,
+        "mouse": show_mouse,
+        "gamepad": show_gamepad,
+    }
+    title_map = {
+        "keyboard": "KEYBOARD (70%)",
+        "mouse": "MOUSE",
+        "gamepad": "GAMEPAD",
+    }
+
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    painter.setOpacity(max(0.35, min(1.0, float(opacity))))
+    base_opacity = max(0.35, min(1.0, float(opacity)))
 
-    result_rects: dict[str, QRect] = {}
+    toggle_rects: dict[str, QRect] = {}
     for key, (rx, ry, rw, rh) in raw_rects.items():
         qrect = QRect(area_rect.x() + rx, area_rect.y() + ry, rw, rh)
-        result_rects[key] = qrect
+        is_on = visibility_map.get(key, True)
+
+        painter.save()
+        painter.setOpacity(base_opacity if is_on else base_opacity * 0.34)
         if key == "keyboard":
             _paint_keyboard_card(
                 painter,
@@ -134,6 +247,7 @@ def paint_input_visualizer_dock(
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
+                edit_mode=edit_mode,
             )
         elif key == "mouse":
             _paint_mouse_card(
@@ -143,6 +257,7 @@ def paint_input_visualizer_dock(
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
+                edit_mode=edit_mode,
             )
         elif key == "gamepad":
             _paint_gamepad_card(
@@ -152,10 +267,35 @@ def paint_input_visualizer_dock(
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
+                edit_mode=edit_mode,
             )
+        painter.restore()
+
+        if edit_mode:
+            if not is_on:
+                painter.save()
+                painter.setOpacity(max(0.85, base_opacity))
+                _paint_hidden_card_overlay(
+                    painter,
+                    QRectF(qrect),
+                    title_map.get(key, key.upper()),
+                    font_family=font_family,
+                )
+                painter.restore()
+
+            painter.save()
+            painter.setOpacity(1.0)
+            toggle_rects[key] = _paint_card_toggle_button(
+                painter,
+                qrect,
+                is_on=is_on,
+                hovered=(hovered_toggle_device == key),
+                font_family=font_family,
+            )
+            painter.restore()
 
     painter.restore()
-    return result_rects
+    return toggle_rects
 
 
 def _paint_keyboard_card(
@@ -166,13 +306,15 @@ def _paint_keyboard_card(
     enable_animations: bool,
     font_family: str,
     now: float,
+    edit_mode: bool = False,
 ) -> None:
     content = _draw_card_frame(
         painter,
         card_rect,
-        "KEYBOARD (TKL)",
+        "KEYBOARD (70%)",
         font_family=font_family,
         accent=QColor("#38BDF8"),
+        edit_mode=edit_mode,
     )
 
     unit = min(
@@ -183,9 +325,9 @@ def _paint_keyboard_card(
     grid_h = unit * KEYBOARD_GRID_HEIGHT_U
     origin_x = content.left() + (content.width() - grid_w) * 0.5
     origin_y = content.top() + (content.height() - grid_h) * 0.5
-    gap = max(1.4, unit * 0.08)
+    gap = max(1.5, unit * 0.08)
 
-    for keycap in TKL_KEYBOARD_LAYOUT:
+    for keycap in KEYBOARD_70_LAYOUT:
         _paint_keycap(
             painter,
             keycap,
@@ -296,6 +438,7 @@ def _paint_mouse_card(
     enable_animations: bool,
     font_family: str,
     now: float,
+    edit_mode: bool = False,
 ) -> None:
     content = _draw_card_frame(
         painter,
@@ -303,6 +446,7 @@ def _paint_mouse_card(
         "MOUSE",
         font_family=font_family,
         accent=QColor("#F59E0B"),
+        edit_mode=edit_mode,
     )
 
     fade = 0.20 if enable_animations else 0.08
@@ -515,6 +659,7 @@ def _paint_gamepad_card(
     enable_animations: bool,
     font_family: str,
     now: float,
+    edit_mode: bool = False,
 ) -> None:
     """Xbox 互換レイアウト（非対称スティック＋A/B/X/Y）のオリジナルベクター描画。"""
     content = _draw_card_frame(
@@ -524,6 +669,7 @@ def _paint_gamepad_card(
         font_family=font_family,
         accent=QColor("#FB7185"),
         active_dot=state.gamepad_seen,
+        edit_mode=edit_mode,
     )
 
     # 正規化キャンバス（幅:高さ = 1.56:1）を content 内に中央フィット

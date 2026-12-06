@@ -6,9 +6,9 @@ import unittest
 
 from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
 from key_overlay.visualizer_state import (
+    KEYBOARD_70_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
-    TKL_KEYBOARD_LAYOUT,
     InputVisualizerState,
     compute_big_screen_log_rect,
     compute_visualizer_dock_rects,
@@ -16,17 +16,11 @@ from key_overlay.visualizer_state import (
 
 
 class TestVisualizerStateAndLayout(unittest.TestCase):
-    def test_tkl_keyboard_layout_valid_and_non_overlapping(self) -> None:
-        codes = {k.code for k in TKL_KEYBOARD_LAYOUT}
-        # テンキーレス（フルサイズからテンキーを除く）の主要キーがすべて揃っていること
+    def test_70_percent_keyboard_layout_valid_and_non_overlapping(self) -> None:
+        codes = {k.code for k in KEYBOARD_70_LAYOUT}
+        # 70%（71キー）配列の主要キー（メイン＋ナビ＋独立矢印）が揃っていること
         for required in (
             "KEY_ESC",
-            "KEY_F1",
-            "KEY_F12",
-            "KEY_PRTSC",
-            "KEY_SCRLK",
-            "KEY_PAUSE",
-            "KEY_HANKAKU_ZENKAKU",
             "KEY_1",
             "KEY_0",
             "KEY_BACKSPACE",
@@ -59,16 +53,16 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         ):
             self.assertIn(required, codes)
 
-        # テンキーは含まないこと
-        for numpad_code in ("KEY_NUM0", "KEY_NUM5", "KEY_NUMLOCK"):
-            self.assertNotIn(numpad_code, codes)
+        # 70% タイプなのでファンクション行とテンキーは含まないこと
+        for excluded_code in ("KEY_F1", "KEY_F12", "KEY_NUM0", "KEY_NUM5", "KEY_NUMLOCK"):
+            self.assertNotIn(excluded_code, codes)
 
-        for idx, a in enumerate(TKL_KEYBOARD_LAYOUT):
+        for idx, a in enumerate(KEYBOARD_70_LAYOUT):
             self.assertGreaterEqual(a.x_u, 0.0)
             self.assertGreaterEqual(a.y_u, 0.0)
             self.assertLessEqual(a.x_u + a.w_u, KEYBOARD_GRID_WIDTH_U + 1e-6)
             self.assertLessEqual(a.y_u + a.h_u, KEYBOARD_GRID_HEIGHT_U + 1e-6)
-            for b in TKL_KEYBOARD_LAYOUT[idx + 1 :]:
+            for b in KEYBOARD_70_LAYOUT[idx + 1 :]:
                 overlap_x = (a.x_u < b.x_u + b.w_u - 1e-6) and (b.x_u < a.x_u + a.w_u - 1e-6)
                 overlap_y = (a.y_u < b.y_u + b.h_u - 1e-6) and (b.y_u < a.y_u + a.h_u - 1e-6)
                 self.assertFalse(
@@ -96,7 +90,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertEqual(st.glow_for("KEY_W", 11.25, fade_sec=0.20), 0.0)
         self.assertFalse(st.has_active_animation(11.25, fade_sec=0.20))
 
-        # alt_codes（テンキー Enter で Enter キーが反応）
+        # alt_codes（テンキー Enter で Enter、半/全で Esc が反応）
         st.process_event(
             InputEvent(DeviceType.KEYBOARD, "KEY_NUMENTER", "NumEnter", InputAction.PRESS, KeyCategory.ACTION, timestamp=12.0)
         )
@@ -159,7 +153,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             self.assertLess(ordered[0][0] + ordered[0][2], ordered[1][0])
             self.assertLess(ordered[1][0] + ordered[1][2], ordered[2][0])
 
-        # 全デバイス OFF なら空辞書
+        # ロック時（include_hidden=False）は OFF のデバイスを完全に除外する
         self.assertEqual(
             compute_visualizer_dock_rects(
                 1500,
@@ -167,9 +161,21 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                 show_keyboard=False,
                 show_mouse=False,
                 show_gamepad=False,
+                include_hidden=False,
             ),
             {},
         )
+
+        # ロック解除中（include_hidden=True）は全デバイス OFF でも 3 枚すべてグレーアウト用に配置される
+        edit_rects = compute_visualizer_dock_rects(
+            1500,
+            1080,
+            show_keyboard=False,
+            show_mouse=False,
+            show_gamepad=False,
+            include_hidden=True,
+        )
+        self.assertEqual(set(edit_rects.keys()), {"keyboard", "mouse", "gamepad"})
 
 
 if __name__ == "__main__":

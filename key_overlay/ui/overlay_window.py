@@ -359,6 +359,8 @@ class KeyOverlayWindow(QWidget):
         self._quit_btn_rect = QRect()
         self._preset_select_rect = QRect()
         self._preset_edit_rect = QRect()
+        self._viz_toggle_rects: dict[str, QRect] = {}
+        self._big_dev_actions: dict[str, QAction] = {}
         self._hovered_btn: str | None = None
 
         self._rebuild_font_cache()
@@ -610,14 +612,26 @@ class KeyOverlayWindow(QWidget):
         self.update()
 
     def _set_big_screen_device_visibility(self, device: str, visible: bool) -> None:
+        visible = bool(visible)
         if device == "keyboard":
-            self.config.big_screen_show_keyboard = bool(visible)
+            self.config.big_screen_show_keyboard = visible
         elif device == "mouse":
-            self.config.big_screen_show_mouse = bool(visible)
+            self.config.big_screen_show_mouse = visible
         elif device == "gamepad":
-            self.config.big_screen_show_gamepad = bool(visible)
+            self.config.big_screen_show_gamepad = visible
+        act = self._big_dev_actions.get(device)
+        if act is not None and act.isChecked() != visible:
+            act.setChecked(visible)
         self._save_config_safely()
         self.update()
+
+    def _toggle_big_screen_device_visibility(self, device: str) -> None:
+        if device == "keyboard":
+            self._set_big_screen_device_visibility("keyboard", not self.config.big_screen_show_keyboard)
+        elif device == "mouse":
+            self._set_big_screen_device_visibility("mouse", not self.config.big_screen_show_mouse)
+        elif device == "gamepad":
+            self._set_big_screen_device_visibility("gamepad", not self.config.big_screen_show_gamepad)
 
     def _on_open_streamer_mode_dialog(self) -> None:
         dlg = StreamerModeDialog(
@@ -671,8 +685,9 @@ class KeyOverlayWindow(QWidget):
         menu.addAction(self._act_big_screen)
 
         big_dev_menu = menu.addMenu("大画面モード表示デバイス")
+        self._big_dev_actions = {}
         for dev_key, dev_label, checked in (
-            ("keyboard", "キーボード（テンキーレス）を表示", self.config.big_screen_show_keyboard),
+            ("keyboard", "キーボード（70%）を表示", self.config.big_screen_show_keyboard),
             ("mouse", "マウス（サイドボタン付き）を表示", self.config.big_screen_show_mouse),
             ("gamepad", "ゲームパッド（Xbox配置）を表示", self.config.big_screen_show_gamepad),
         ):
@@ -683,6 +698,7 @@ class KeyOverlayWindow(QWidget):
                 lambda c, dk=dev_key: self._set_big_screen_device_visibility(dk, c)
             )
             big_dev_menu.addAction(act_dev)
+            self._big_dev_actions[dev_key] = act_dev
 
         act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
         act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
@@ -1146,6 +1162,10 @@ class KeyOverlayWindow(QWidget):
             if self._preset_edit_rect.contains(pos):
                 self._on_open_preset_editor()
                 return
+            for dev_key, btn_rect in self._viz_toggle_rects.items():
+                if btn_rect.contains(pos):
+                    self._toggle_big_screen_device_visibility(dev_key)
+                    return
             if self.config.big_screen_mode:
                 # 大画面モード中はモニター固定表示のためドラッグ移動・リサイズを行わない
                 return
@@ -1191,15 +1211,22 @@ class KeyOverlayWindow(QWidget):
         elif self._preset_edit_rect.contains(pos):
             hovered = "preset_edit"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
-        elif self.config.big_screen_mode:
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-        elif (
-            pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
-            and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
-        ):
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
         else:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            for dev_key, btn_rect in self._viz_toggle_rects.items():
+                if btn_rect.contains(pos):
+                    hovered = f"viz_{dev_key}"
+                    self.setCursor(Qt.CursorShape.PointingHandCursor)
+                    break
+            if hovered is None:
+                if self.config.big_screen_mode:
+                    self.setCursor(Qt.CursorShape.ArrowCursor)
+                elif (
+                    pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
+                    and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
+                ):
+                    self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                else:
+                    self.setCursor(Qt.CursorShape.OpenHandCursor)
 
         if hovered != self._hovered_btn:
             self._hovered_btn = hovered
@@ -1418,21 +1445,30 @@ class KeyOverlayWindow(QWidget):
 
         painter.restore()
 
-        # --- 大画面モード時: 画面下部のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
+        # --- 大画面モード時: 画面左下のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
         if self.config.big_screen_mode and log_rect.left() > 160:
             viz_area = QRect(0, 0, log_rect.left(), full_rect.height())
-            paint_input_visualizer_dock(
+            hovered_viz_dev = (
+                self._hovered_btn[4:]
+                if self._hovered_btn and self._hovered_btn.startswith("viz_")
+                else None
+            )
+            self._viz_toggle_rects = paint_input_visualizer_dock(
                 painter,
                 viz_area,
                 self.visualizer_state,
                 show_keyboard=self.config.big_screen_show_keyboard,
                 show_mouse=self.config.big_screen_show_mouse,
                 show_gamepad=self.config.big_screen_show_gamepad,
+                edit_mode=(not self._click_through),
+                hovered_toggle_device=hovered_viz_dev,
                 enable_animations=self.config.enable_animations,
                 opacity=self.config.opacity,
                 font_family=self.config.font_family,
                 now=now,
             )
+        else:
+            self._viz_toggle_rects = {}
 
         painter.end()
 

@@ -1,7 +1,7 @@
 """大画面モード用の入力ビジュアライザ状態管理・レイアウト計算モジュール。
 
 GUI フレームワーク（PySide6）に依存しない純粋 Python ロジックとして実装し、
-テンキーレス（TKL）キーボード・マウス（サイドボタン付き）・ゲームパッド（Xbox 配置）の
+70%（71キー）キーボード・マウス（サイドボタン付き）・ゲームパッド（Xbox 配置）の
 押下状態・アナログ軸・フェード発光・レスポンシブ配置計算を担う。
 """
 
@@ -14,9 +14,9 @@ from .models import DeviceType, InputAction, InputEvent, KeyCategory
 
 DEFAULT_FLASH_FADE_SEC = 0.20
 
-# テンキーレス（TKL）キーボードの論理幅・論理高（キーキャップ単位 u）
-KEYBOARD_GRID_WIDTH_U = 18.25
-KEYBOARD_GRID_HEIGHT_U = 5.96
+# 70%（71キー）キーボードの論理幅・論理高（キーキャップ単位 u）
+KEYBOARD_GRID_WIDTH_U = 17.0
+KEYBOARD_GRID_HEIGHT_U = 5.0
 
 
 @dataclass(frozen=True)
@@ -33,109 +33,92 @@ class KeycapDef:
     alt_codes: tuple[str, ...] = ()
 
 
-# フルサイズからテンキーを除いたテンキーレス（TKL / JIS ベース）配列定義
-TKL_KEYBOARD_LAYOUT: tuple[KeycapDef, ...] = (
-    # Row 0: Esc + F1〜F12 + PrtSc / ScrLk / Pause
-    KeycapDef("KEY_ESC", "Esc", 0.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F1", "F1", 2.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F2", "F2", 3.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F3", "F3", 4.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F4", "F4", 5.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F5", "F5", 6.5, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F6", "F6", 7.5, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F7", "F7", 8.5, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F8", "F8", 9.5, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F9", "F9", 11.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F10", "F10", 12.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F11", "F11", 13.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_F12", "F12", 14.0, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_PRTSC", "Prt", 15.25, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_SCRLK", "Scr", 16.25, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    KeycapDef("KEY_PAUSE", "Pau", 17.25, 0.0, 1.0, 0.82, KeyCategory.ACTION),
-    # Row 1: 半/全 + 1〜0 + - ^ \ + BS + Ins / Home / PgUp
-    KeycapDef("KEY_HANKAKU_ZENKAKU", "半", 0.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_1", "1", 1.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_2", "2", 2.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_3", "3", 3.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_4", "4", 4.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_5", "5", 5.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_6", "6", 6.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_7", "7", 7.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_8", "8", 8.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_9", "9", 9.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_0", "0", 10.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_MINUS", "-", 11.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_7", "^", 12.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_5", "¥", 13.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_BACKSPACE", "BS", 14.0, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_INS", "Ins", 15.25, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_HOME", "Hm", 16.25, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_PGUP", "PU", 17.25, 0.96, 1.0, 1.0, KeyCategory.ACTION),
-    # Row 2: Tab + Q〜P + @ [ + 縦長 Enter + Del / End / PgDn
-    KeycapDef("KEY_TAB", "Tab", 0.0, 1.96, 1.5, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_Q", "Q", 1.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_W", "W", 2.5, 1.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_E", "E", 3.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_R", "R", 4.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_T", "T", 5.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_Y", "Y", 6.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_U", "U", 7.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_I", "I", 8.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_O", "O", 9.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_P", "P", 10.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_3", "@", 11.5, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_4", "[", 12.5, 1.96, 1.25, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_ENTER", "Ent", 13.75, 1.96, 1.25, 2.0, KeyCategory.ACTION, ("KEY_NUMENTER",)),
-    KeycapDef("KEY_DEL", "Del", 15.25, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_END", "End", 16.25, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_PGDN", "PD", 17.25, 1.96, 1.0, 1.0, KeyCategory.ACTION),
-    # Row 3: Caps + A〜L + ; : ]（右端は Row 2 の縦長 Enter が接続）
-    KeycapDef("KEY_CAPSLOCK", "Caps", 0.0, 2.96, 1.75, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_A", "A", 1.75, 2.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_S", "S", 2.75, 2.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_D", "D", 3.75, 2.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_F", "F", 4.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_G", "G", 5.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_H", "H", 6.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_J", "J", 7.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_K", "K", 8.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_L", "L", 9.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_PLUS", ";", 10.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_1", ":", 11.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_6", "]", 12.75, 2.96, 1.0, 1.0, KeyCategory.ACTION),
-    # Row 4: Shift + Z〜M + , . / \_ + RShift + ↑
-    KeycapDef("KEY_LSHIFT", "Shift", 0.0, 3.96, 2.25, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_Z", "Z", 2.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_X", "X", 3.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_C", "C", 4.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_V", "V", 5.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_B", "B", 6.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_N", "N", 7.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_M", "M", 8.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_COMMA", ",", 9.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_PERIOD", ".", 10.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_2", "/", 11.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_OEM_102", "\\", 12.25, 3.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_RSHIFT", "Shift", 13.25, 3.96, 1.75, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_UP", "↑", 16.25, 3.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    # Row 5: Ctrl Win Alt 無変 Space 変換 かな RAlt RWin RCtrl + ← ↓ →
-    KeycapDef("KEY_LCTRL", "Ctrl", 0.0, 4.96, 1.5, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_LWIN", "Win", 1.5, 4.96, 1.0, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_LALT", "Alt", 2.5, 4.96, 1.25, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_NONCONVERT", "無変", 3.75, 4.96, 1.25, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_SPACE", "Space", 5.0, 4.96, 4.25, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_CONVERT", "変換", 9.25, 4.96, 1.25, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_KANA", "かな", 10.5, 4.96, 1.0, 1.0, KeyCategory.ACTION),
-    KeycapDef("KEY_RALT", "Alt", 11.5, 4.96, 1.25, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_RWIN", "Win", 12.75, 4.96, 1.0, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_RCTRL", "Ctrl", 13.75, 4.96, 1.25, 1.0, KeyCategory.MODIFIER),
-    KeycapDef("KEY_LEFT", "←", 15.25, 4.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_DOWN", "↓", 16.25, 4.96, 1.0, 1.0, KeyCategory.MOVEMENT),
-    KeycapDef("KEY_RIGHT", "→", 17.25, 4.96, 1.0, 1.0, KeyCategory.MOVEMENT),
+# 70%（71キー・ファンクション行とテンキーを省いたコンパクト＋ナビ＋独立矢印）配列定義
+KEYBOARD_70_LAYOUT: tuple[KeycapDef, ...] = (
+    # Row 0: Esc + 1〜0 + - ^ ¥ + BS + Ins / Hm
+    KeycapDef("KEY_ESC", "Esc", 0.0, 0.0, 1.0, 1.0, KeyCategory.ACTION, ("KEY_HANKAKU_ZENKAKU",)),
+    KeycapDef("KEY_1", "1", 1.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_2", "2", 2.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_3", "3", 3.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_4", "4", 4.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_5", "5", 5.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_6", "6", 6.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_7", "7", 7.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_8", "8", 8.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_9", "9", 9.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_0", "0", 10.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_MINUS", "-", 11.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_7", "^", 12.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_5", "¥", 13.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_BACKSPACE", "BS", 14.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_INS", "Ins", 15.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_HOME", "Hm", 16.0, 0.0, 1.0, 1.0, KeyCategory.ACTION),
+    # Row 1: Tab + Q〜P + @ [ + 縦長 Enter + Del / End
+    KeycapDef("KEY_TAB", "Tab", 0.0, 1.0, 1.5, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_Q", "Q", 1.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_W", "W", 2.5, 1.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_E", "E", 3.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_R", "R", 4.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_T", "T", 5.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_Y", "Y", 6.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_U", "U", 7.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_I", "I", 8.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_O", "O", 9.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_P", "P", 10.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_3", "@", 11.5, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_4", "[", 12.5, 1.0, 1.25, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_ENTER", "Ent", 13.75, 1.0, 1.25, 2.0, KeyCategory.ACTION, ("KEY_NUMENTER",)),
+    KeycapDef("KEY_DEL", "Del", 15.0, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_END", "End", 16.0, 1.0, 1.0, 1.0, KeyCategory.ACTION),
+    # Row 2: Caps + A〜L + ; : ]（右端は Row 1 の縦長 Enter が接続）+ PU / PD
+    KeycapDef("KEY_CAPSLOCK", "Caps", 0.0, 2.0, 1.75, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_A", "A", 1.75, 2.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_S", "S", 2.75, 2.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_D", "D", 3.75, 2.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_F", "F", 4.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_G", "G", 5.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_H", "H", 6.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_J", "J", 7.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_K", "K", 8.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_L", "L", 9.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_PLUS", ";", 10.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_1", ":", 11.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_6", "]", 12.75, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_PGUP", "PU", 15.0, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_PGDN", "PD", 16.0, 2.0, 1.0, 1.0, KeyCategory.ACTION),
+    # Row 3: Shift + Z〜M + , . / \ + RShift + ↑
+    KeycapDef("KEY_LSHIFT", "Shift", 0.0, 3.0, 2.25, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_Z", "Z", 2.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_X", "X", 3.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_C", "C", 4.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_V", "V", 5.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_B", "B", 6.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_N", "N", 7.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_M", "M", 8.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_COMMA", ",", 9.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_PERIOD", ".", 10.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_2", "/", 11.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_OEM_102", "\\", 12.25, 3.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_RSHIFT", "Shift", 13.25, 3.0, 1.75, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_UP", "↑", 15.0, 3.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    # Row 4: Ctrl Win Alt 無変 Space 変換 かな RAlt RCtrl + ← ↓ →
+    KeycapDef("KEY_LCTRL", "Ctrl", 0.0, 4.0, 1.5, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_LWIN", "Win", 1.5, 4.0, 1.0, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_LALT", "Alt", 2.5, 4.0, 1.25, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_NONCONVERT", "無変", 3.75, 4.0, 1.25, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_SPACE", "Space", 5.0, 4.0, 4.5, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_CONVERT", "変換", 9.5, 4.0, 1.25, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_KANA", "かな", 10.75, 4.0, 1.0, 1.0, KeyCategory.ACTION),
+    KeycapDef("KEY_RALT", "Alt", 11.75, 4.0, 1.25, 1.0, KeyCategory.MODIFIER),
+    KeycapDef("KEY_RCTRL", "Ctrl", 13.0, 4.0, 1.0, 1.0, KeyCategory.MODIFIER, ("KEY_RWIN",)),
+    KeycapDef("KEY_LEFT", "←", 14.0, 4.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_DOWN", "↓", 15.0, 4.0, 1.0, 1.0, KeyCategory.MOVEMENT),
+    KeycapDef("KEY_RIGHT", "→", 16.0, 4.0, 1.0, 1.0, KeyCategory.MOVEMENT),
 )
 
 # 後方互換エイリアス
-LEFT_HALF_KEYBOARD_LAYOUT = TKL_KEYBOARD_LAYOUT
+TKL_KEYBOARD_LAYOUT = KEYBOARD_70_LAYOUT
+LEFT_HALF_KEYBOARD_LAYOUT = KEYBOARD_70_LAYOUT
 
 
 class InputVisualizerState:
@@ -274,16 +257,20 @@ def compute_visualizer_dock_rects(
     show_keyboard: bool = True,
     show_mouse: bool = True,
     show_gamepad: bool = True,
+    include_hidden: bool = False,
 ) -> dict[str, tuple[int, int, int, int]]:
-    """画面左下（PSO2:NGS HP/PP バー直上）の入力ビジュアライザ各カード矩形を計算する。"""
+    """画面左下（PSO2:NGS HP/PP バー直上）の入力ビジュアライザ各カード矩形を計算する。
+
+    `include_hidden=True`（ロック解除中）は OFF にしたデバイスもグレーアウト枠として常に並べる。
+    """
     devices: list[tuple[str, float]] = []
     # (デバイスキー, 高さに対する横幅アスペクト比)
-    if show_keyboard:
-        devices.append(("keyboard", 2.74))
-    if show_mouse:
-        devices.append(("mouse", 0.66))
-    if show_gamepad:
-        devices.append(("gamepad", 1.38))
+    if include_hidden or show_keyboard:
+        devices.append(("keyboard", 2.92))
+    if include_hidden or show_mouse:
+        devices.append(("mouse", 0.68))
+    if include_hidden or show_gamepad:
+        devices.append(("gamepad", 1.42))
 
     if not devices or area_w < 160 or area_h < 120:
         return {}
@@ -294,8 +281,8 @@ def compute_visualizer_dock_rects(
     margin_bottom = max(48, int(round(area_h * 0.098)))
     gap = 10
     avail_w = max(120, area_w - margin_left - margin_right)
-    # 縦幅は画面高の約 15.5%（1080p で約 167px）を基準に視認性とゲーム視界を両立
-    base_h = max(108, min(176, int(round(area_h * 0.155))))
+    # 70%（5行）キーボードに合わせて縦幅をコンパクトにしつつキー視認性を確保
+    base_h = max(106, min(168, int(round(area_h * 0.148))))
 
     total_aspect = sum(ratio for _, ratio in devices)
     total_gaps = gap * (len(devices) - 1)
@@ -303,7 +290,7 @@ def compute_visualizer_dock_rects(
     max_h_for_height = max(72, area_h - margin_bottom - 16)
     card_h = max(72, min(base_h, max_h_for_width, max_h_for_height))
 
-    widths = [max(52, int(round(card_h * ratio))) for _, ratio in devices]
+    widths = [max(56, int(round(card_h * ratio))) for _, ratio in devices]
     start_x = margin_left
     top_y = max(8, area_h - margin_bottom - card_h)
 
