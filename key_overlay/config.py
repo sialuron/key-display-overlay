@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 from .paths import get_default_config_path
+from .themes import DEFAULT_THEME_ID, normalize_theme_id
 
 DEFAULT_CONFIG_PATH = get_default_config_path()
 
@@ -85,6 +86,7 @@ class OverlayConfig:
     active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
 
     # 見た目・透過度
+    theme: str = DEFAULT_THEME_ID  # black / white / blue / red / green / light_blue / pink / beige / brown
     font_family: str = "Segoe UI"
     font_size: int = 13
     row_height: int = 30
@@ -146,6 +148,7 @@ class OverlayConfig:
         self.merge_window_ms = max(0, min(200, int(self.merge_window_ms)))
         self.opacity = max(0.2, min(1.0, float(self.opacity)))
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))
+        self.theme = normalize_theme_id(self.theme)
         self.streamer_mode_enabled = bool(self.streamer_mode_enabled)
         self.streamer_target_exe = str(self.streamer_target_exe or "").strip()
         self.big_screen_mode = bool(self.big_screen_mode)

@@ -47,6 +47,7 @@ from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
 from ..models import HistoryEntry, InputAction, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
 from ..presets import ActionPreset, PresetManager
+from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import InputVisualizerState, compute_big_screen_log_rect
 from ..win32_window import (
     apply_floating_button_style,
@@ -59,16 +60,6 @@ from ..win32_window import (
 from .input_visualizer import paint_input_visualizer_dock
 from .preset_dialog import PresetEditorDialog
 from .streamer_dialog import StreamerModeDialog
-
-# カテゴリ別カラーパレット: (通常背景, 押下中背景, 枠線色, 文字色)
-_CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
-    KeyCategory.MOVEMENT: ("#D90C2438", "#F00EA5E9", "#38BDF8", "#E0F2FE"),
-    KeyCategory.MOUSE: ("#D93B1F06", "#F0D97706", "#F59E0B", "#FEF3C7"),
-    KeyCategory.WHEEL: ("#D9063326", "#F010B981", "#34D399", "#D1FAE5"),
-    KeyCategory.MODIFIER: ("#D9261645", "#F07C3AED", "#A78BFA", "#EDE9FE"),
-    KeyCategory.ACTION: ("#D9182030", "#F0475569", "#94A3B8", "#F8FAFC"),
-    KeyCategory.GAMEPAD: ("#D93F1025", "#F0E11D48", "#FB7185", "#FFE4E6"),
-}
 
 _RESIZE_HANDLE_SIZE = 18
 _BIG_SCREEN_BTN_WIDTH = 68
@@ -105,6 +96,19 @@ def _create_tray_icon() -> QIcon:
     return QIcon(pixmap)
 
 
+def _create_theme_swatch_icon(swatch_hex: str) -> QIcon:
+    """テーマ選択メニュー用の小さなカラースウォッチアイコンを生成する。"""
+    pixmap = QPixmap(14, 14)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor(swatch_hex))
+    painter.setPen(QPen(QColor("#94A3B8"), 1.2))
+    painter.drawRoundedRect(1, 1, 12, 12, 3, 3)
+    painter.end()
+    return QIcon(pixmap)
+
+
 class LockToggleOverlayButton(QWidget):
     """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋配信者モード＋ロック切替）。
 
@@ -116,6 +120,7 @@ class LockToggleOverlayButton(QWidget):
         self,
         *,
         font_family: str,
+        theme: ThemePalette,
         on_toggle: Callable[[], None],
         on_big_screen_mode: Callable[[], None],
         on_streamer_mode: Callable[[], None],
@@ -123,6 +128,7 @@ class LockToggleOverlayButton(QWidget):
     ) -> None:
         super().__init__()
         self._font_family = font_family
+        self._theme = theme
         self._on_toggle = on_toggle
         self._on_big_screen_mode = on_big_screen_mode
         self._on_streamer_mode = on_streamer_mode
@@ -164,17 +170,21 @@ class LockToggleOverlayButton(QWidget):
         big_screen: bool,
         streamer_enabled: bool,
         streamer_paused: bool,
+        theme: ThemePalette | None = None,
     ) -> None:
+        next_theme = theme if theme is not None else self._theme
         changed = (
             self._locked != locked
             or self._big_screen != big_screen
             or self._streamer_enabled != streamer_enabled
             or self._streamer_paused != streamer_paused
+            or self._theme.theme_id != next_theme.theme_id
         )
         self._locked = locked
         self._big_screen = big_screen
         self._streamer_enabled = streamer_enabled
         self._streamer_paused = streamer_paused
+        self._theme = next_theme
         if changed:
             self.update()
 
@@ -225,25 +235,34 @@ class LockToggleOverlayButton(QWidget):
         font = QFont(self._font_family, 8, QFont.Weight.Bold)
         painter.setFont(font)
 
+        theme = self._theme
+        idle_bg = QColor(theme.surface_bg)
+        idle_bg.setAlpha(195 if theme.is_light else 155)
+        idle_border = QColor(theme.surface_border)
+        idle_fg = QColor(theme.text_primary if theme.is_light else theme.text_secondary)
+        accent_strong = QColor(theme.accent_strong)
+        accent_border = QColor(theme.accent)
+        on_accent_fg = QColor(theme.text_on_accent)
+
         # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能）
         b_rect = QRectF(self._big_screen_rect.adjusted(1, 1, -1, -1))
         b_path = QPainterPath()
         b_path.addRoundedRect(b_rect, 6, 6)
         b_hover = self._hovered_part == "big_screen"
         if self._big_screen:
-            b_bg = QColor(3, 105, 161, 242 if b_hover else 215)
-            b_border = QColor("#7DD3FC")
-            b_fg = QColor("#FFFFFF")
+            b_bg = accent_strong.lighter(112) if b_hover else accent_strong
+            b_border = QColor(theme.accent_soft)
+            b_fg = on_accent_fg
             b_label = "↩ 通常"
         else:
             if b_hover:
-                b_bg = QColor(30, 64, 175, 235)
-                b_border = QColor("#60A5FA")
-                b_fg = QColor("#FFFFFF")
+                b_bg = accent_strong
+                b_border = accent_border
+                b_fg = on_accent_fg
             else:
-                b_bg = QColor(15, 23, 42, 130)
-                b_border = QColor(148, 163, 184, 120)
-                b_fg = QColor(203, 213, 225, 195)
+                b_bg = idle_bg
+                b_border = idle_border
+                b_fg = idle_fg
             b_label = "🖥 大画面"
 
         painter.fillPath(b_path, b_bg)
@@ -270,13 +289,13 @@ class LockToggleOverlayButton(QWidget):
                 s_label = "● 配信ON"
         else:
             if s_hover:
-                s_bg = QColor(51, 65, 85, 235)
-                s_border = QColor("#38BDF8")
-                s_fg = QColor("#FFFFFF")
+                s_bg = accent_strong
+                s_border = accent_border
+                s_fg = on_accent_fg
             else:
-                s_bg = QColor(15, 23, 42, 130)
-                s_border = QColor(148, 163, 184, 120)
-                s_fg = QColor(203, 213, 225, 195)
+                s_bg = idle_bg
+                s_border = idle_border
+                s_fg = idle_fg
             s_label = "🎥 配信"
 
         painter.fillPath(s_path, s_bg)
@@ -293,19 +312,19 @@ class LockToggleOverlayButton(QWidget):
 
         if self._locked:
             if l_hover:
-                bg = QColor(14, 116, 144, 235)
-                border = QColor("#38BDF8")
-                text_color = QColor("#FFFFFF")
+                bg = accent_strong
+                border = accent_border
+                text_color = on_accent_fg
                 label = "🔓 解除"
             else:
-                bg = QColor(15, 23, 42, 130)
-                border = QColor(148, 163, 184, 120)
-                text_color = QColor(203, 213, 225, 190)
+                bg = idle_bg
+                border = idle_border
+                text_color = idle_fg
                 label = "🔒 ロック"
         else:
-            bg = QColor(2, 132, 199, 245 if l_hover else 220)
-            border = QColor("#7DD3FC")
-            text_color = QColor("#FFFFFF")
+            bg = accent_strong.lighter(112) if l_hover else accent_strong
+            border = QColor(theme.accent_soft)
+            text_color = on_accent_fg
             label = "🔒 完了"
 
         painter.fillPath(l_path, bg)
@@ -331,6 +350,7 @@ class KeyOverlayWindow(QWidget):
         self.config_path = config_path
         self.event_logger = event_logger
         self.config.sync_metrics_to_layout()
+        self._theme: ThemePalette = get_theme(self.config.theme)
         self.engine = KeyHistoryEngine(config)
         self.visualizer_state = InputVisualizerState()
         self.preset_manager = PresetManager(presets_dir)
@@ -359,8 +379,10 @@ class KeyOverlayWindow(QWidget):
         self._quit_btn_rect = QRect()
         self._preset_select_rect = QRect()
         self._preset_edit_rect = QRect()
+        self._theme_select_rect = QRect()
         self._viz_toggle_rects: dict[str, QRect] = {}
         self._big_dev_actions: dict[str, QAction] = {}
+        self._theme_actions: dict[str, QAction] = {}
         self._hovered_btn: str | None = None
 
         self._rebuild_font_cache()
@@ -368,6 +390,7 @@ class KeyOverlayWindow(QWidget):
         self._setup_tray()
         self._lock_button = LockToggleOverlayButton(
             font_family=self.config.font_family,
+            theme=self._theme,
             on_toggle=self._on_lock_button_clicked,
             on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
@@ -553,6 +576,7 @@ class KeyOverlayWindow(QWidget):
                 self.config.streamer_mode_enabled and self.config.streamer_target_exe
             ),
             streamer_paused=self._is_streamer_recording_paused(),
+            theme=self._theme,
         )
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
@@ -806,6 +830,22 @@ class KeyOverlayWindow(QWidget):
 
         menu.addSeparator()
 
+        # カラーテーマ（英語統一名称 9 種）サブメニュー
+        self._theme_menu = menu.addMenu("Theme")
+        self._theme_group = QActionGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_actions = {}
+        for palette in list_themes():
+            act_theme = QAction(_create_theme_swatch_icon(palette.swatch_hex), palette.display_name, self)
+            act_theme.setCheckable(True)
+            act_theme.setChecked(self._theme.theme_id == palette.theme_id)
+            act_theme.triggered.connect(
+                lambda _checked, tid=palette.theme_id: self._select_theme(tid)
+            )
+            self._theme_group.addAction(act_theme)
+            self._theme_menu.addAction(act_theme)
+            self._theme_actions[palette.theme_id] = act_theme
+
         # 背景パネルの濃さサブメニュー
         bg_menu = menu.addMenu("背景パネルの透過")
         self._bg_group = QActionGroup(self)
@@ -1000,6 +1040,17 @@ class KeyOverlayWindow(QWidget):
         self._save_config_safely()
         self.update()
 
+    def _select_theme(self, theme_id: str) -> None:
+        palette = get_theme(theme_id)
+        self.config.theme = palette.theme_id
+        self._theme = palette
+        act = self._theme_actions.get(palette.theme_id)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        self._sync_floating_controls_state()
+        self._save_config_safely()
+        self.update()
+
     def _on_clear_history(self) -> None:
         self._idle_flush_started_at = None
         self.engine.clear()
@@ -1162,6 +1213,10 @@ class KeyOverlayWindow(QWidget):
             if self._preset_edit_rect.contains(pos):
                 self._on_open_preset_editor()
                 return
+            if self._theme_select_rect.contains(pos):
+                popup_pos = self.mapToGlobal(self._theme_select_rect.bottomLeft())
+                self._theme_menu.popup(popup_pos)
+                return
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
@@ -1211,6 +1266,9 @@ class KeyOverlayWindow(QWidget):
         elif self._preset_edit_rect.contains(pos):
             hovered = "preset_edit"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._theme_select_rect.contains(pos):
+            hovered = "theme_select"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
@@ -1254,6 +1312,7 @@ class KeyOverlayWindow(QWidget):
 
         full_rect = self.rect()
         now = time.monotonic()
+        theme = self._theme
 
         if self.config.big_screen_mode:
             lx, ly, lw, lh = compute_big_screen_log_rect(
@@ -1271,20 +1330,21 @@ class KeyOverlayWindow(QWidget):
         painter.save()
         painter.translate(log_rect.topLeft())
 
-        # 背景パネル（完全透過 or 半透明暗背景）
+        # 背景パネル（完全透過 or 半透明テーマ背景）
         bg_alpha = self.config.panel_background_alpha
         if not self._click_through:
-            bg_alpha = max(bg_alpha, 130)
+            bg_alpha = max(bg_alpha, 155 if theme.is_light else 135)
         if bg_alpha > 0:
+            r, g, b = theme.panel_bg_rgb
             panel_path = QPainterPath()
             panel_path.addRoundedRect(QRectF(local_rect.adjusted(2, 2, -2, -2)), 10, 10)
-            painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
+            painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
         # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
         top_y = 8
         btn_reserve = _FLOATING_BAR_WIDTH + _LOCK_BTN_GAP
         if not self._click_through:
-            pen = QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.DashLine)
+            pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
@@ -1292,9 +1352,11 @@ class KeyOverlayWindow(QWidget):
             banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
             banner_path = QPainterPath()
             banner_path.addRoundedRect(banner_rect, 6, 6)
-            painter.fillPath(banner_path, QColor(14, 165, 233, 195))
+            banner_bg = QColor(theme.accent_strong)
+            banner_bg.setAlpha(205)
+            painter.fillPath(banner_path, banner_bg)
             painter.setFont(self._font_banner)
-            painter.setPen(QColor("#FFFFFF"))
+            painter.setPen(QColor(theme.text_on_accent))
             if self.config.big_screen_mode:
                 banner_text = "大画面調整中（右ログ固定）" if banner_w >= 145 else "大画面中"
             else:
@@ -1308,6 +1370,9 @@ class KeyOverlayWindow(QWidget):
             # プリセット選択＆編集ツールバー（配置調整中のみ表示）
             top_y = self._paint_preset_toolbar(painter, top_y, local_rect.width())
 
+            # カラーテーマ選択ツールバー（配置調整中のみ表示）
+            top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
+
             # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
             if log_rect.x() != 0 or log_rect.y() != 0:
                 offset = log_rect.topLeft()
@@ -1316,10 +1381,11 @@ class KeyOverlayWindow(QWidget):
                 self._quit_btn_rect.translate(offset)
                 self._preset_select_rect.translate(offset)
                 self._preset_edit_rect.translate(offset)
+                self._theme_select_rect.translate(offset)
 
             # 右下リサイズハンドル（通常モードのみ）
             if not self.config.big_screen_mode:
-                painter.setPen(QPen(QColor("#38BDF8"), 2.0))
+                painter.setPen(QPen(QColor(theme.accent), 2.0))
                 w, h = local_rect.width(), local_rect.height()
                 painter.drawLine(w - 14, h - 4, w - 4, h - 14)
                 painter.drawLine(w - 9, h - 4, w - 4, h - 9)
@@ -1329,6 +1395,7 @@ class KeyOverlayWindow(QWidget):
             self._quit_btn_rect = QRect()
             self._preset_select_rect = QRect()
             self._preset_edit_rect = QRect()
+            self._theme_select_rect = QRect()
             self._hovered_btn = None
 
         # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
@@ -1420,7 +1487,7 @@ class KeyOverlayWindow(QWidget):
             )
             painter.restore()
 
-        # 無操作クリア時のシアン・スキャンライン演出
+        # 無操作クリア時のテーマアクセント・スキャンライン演出
         if flush_elapsed is not None and self.config.enable_animations and available_h > 0:
             scan_p = min(1.0, flush_elapsed / 0.34)
             scan_y = (
@@ -1432,9 +1499,14 @@ class KeyOverlayWindow(QWidget):
             if scan_alpha > 4:
                 scan_rect = QRectF(8, scan_y - 10, max(20, local_rect.width() - 16), 20)
                 scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.left(), scan_rect.bottom())
-                scan_grad.setColorAt(0.0, QColor(56, 189, 248, 0))
-                scan_grad.setColorAt(0.5, QColor(56, 189, 248, scan_alpha))
-                scan_grad.setColorAt(1.0, QColor(56, 189, 248, 0))
+                scan_base = QColor(theme.accent)
+                c0 = QColor(scan_base)
+                c0.setAlpha(0)
+                c1 = QColor(scan_base)
+                c1.setAlpha(scan_alpha)
+                scan_grad.setColorAt(0.0, c0)
+                scan_grad.setColorAt(0.5, c1)
+                scan_grad.setColorAt(1.0, c0)
                 painter.fillRect(scan_rect, scan_grad)
 
         painter.restore()
@@ -1457,6 +1529,7 @@ class KeyOverlayWindow(QWidget):
                 painter,
                 viz_area,
                 self.visualizer_state,
+                theme=theme,
                 show_keyboard=self.config.big_screen_show_keyboard,
                 show_mouse=self.config.big_screen_show_mouse,
                 show_gamepad=self.config.big_screen_show_gamepad,
@@ -1479,6 +1552,7 @@ class KeyOverlayWindow(QWidget):
         if y < 0:
             return
 
+        theme = self._theme
         painter.save()
         painter.setOpacity(max(0.55, self.config.opacity * 0.92))
 
@@ -1492,19 +1566,19 @@ class KeyOverlayWindow(QWidget):
         pill_rect = QRectF(left_x, y, pill_w, footer_h)
         pill_path = QPainterPath()
         pill_path.addRoundedRect(pill_rect, 4, 4)
-        painter.fillPath(pill_path, QColor(15, 23, 42, 180))
-        painter.setPen(QPen(QColor(148, 163, 184, 80), 0.9))
+        painter.fillPath(pill_path, QColor(theme.surface_bg))
+        painter.setPen(QPen(QColor(theme.surface_border), 0.9))
         painter.drawPath(pill_path)
 
-        # 稼働インジケーター（配信者モード待機中はアンバー、通常時はシアン）
+        # 稼働インジケーター（配信者モード待機中はアンバー、通常時はテーマアクセント色）
         dot_y = y + (footer_h - 5) / 2.0
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(
-            QColor("#FBBF24") if self._is_streamer_recording_paused() else QColor("#38BDF8")
+            QColor("#FBBF24") if self._is_streamer_recording_paused() else QColor(theme.accent)
         )
         painter.drawEllipse(QRectF(left_x + 6, dot_y, 5, 5))
 
-        painter.setPen(QColor("#CBD5E1"))
+        painter.setPen(QColor(theme.text_secondary))
         painter.drawText(
             QRectF(left_x + 14, y, pill_w - 18, footer_h),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -1529,10 +1603,12 @@ class KeyOverlayWindow(QWidget):
                 unit_rect = QRectF(unit_x, y, unit_w, footer_h)
                 unit_path = QPainterPath()
                 unit_path.addRoundedRect(unit_rect, 4, 4)
-                painter.fillPath(unit_path, QColor(15, 23, 42, 165))
-                painter.setPen(QPen(QColor(56, 189, 248, 95), 0.9))
+                painter.fillPath(unit_path, QColor(theme.surface_bg))
+                accent_pen = QColor(theme.accent)
+                accent_pen.setAlpha(140)
+                painter.setPen(QPen(accent_pen, 0.9))
                 painter.drawPath(unit_path)
-                painter.setPen(QColor("#7DD3FC"))
+                painter.setPen(QColor(theme.accent_soft))
                 painter.drawText(unit_rect, Qt.AlignmentFlag.AlignCenter, unit_text)
                 right_cursor = unit_x - 5
 
@@ -1565,17 +1641,18 @@ class KeyOverlayWindow(QWidget):
 
     def _paint_edit_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
         """配置調整モード専用のフォントサイズ調整・最大行数・終了ボタンバーを描画する。"""
+        theme = self._theme
         bar_h = 28
         bar_rect = QRectF(8, top_y, width - 16, bar_h)
         bar_path = QPainterPath()
         bar_path.addRoundedRect(bar_rect, 6, 6)
-        painter.fillPath(bar_path, QColor(15, 23, 42, 215))
-        painter.setPen(QPen(QColor(56, 189, 248, 150), 1.0))
+        painter.fillPath(bar_path, QColor(theme.surface_bg))
+        painter.setPen(QPen(QColor(theme.accent), 1.0))
         painter.drawPath(bar_path)
 
         label_font = QFont(self.config.font_family, 9, QFont.Weight.Bold)
         painter.setFont(label_font)
-        painter.setPen(QColor("#CBD5E1"))
+        painter.setPen(QColor(theme.text_secondary))
         x = 14
         painter.drawText(QRect(x, top_y, 32, bar_h), Qt.AlignmentFlag.AlignVCenter, "文字")
         x += 34
@@ -1599,7 +1676,7 @@ class KeyOverlayWindow(QWidget):
         # 現在のフォントサイズ表示
         size_w = 34
         painter.setFont(label_font)
-        painter.setPen(QColor("#F8FAFC"))
+        painter.setPen(QColor(theme.text_primary))
         painter.drawText(
             QRect(x, top_y, size_w, bar_h),
             Qt.AlignmentFlag.AlignCenter,
@@ -1637,7 +1714,7 @@ class KeyOverlayWindow(QWidget):
         if remain_w >= 48:
             info_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
             painter.setFont(info_font)
-            painter.setPen(QColor("#7DD3FC"))
+            painter.setPen(QColor(theme.accent_soft))
             painter.drawText(
                 QRect(x, top_y, remain_w, bar_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
@@ -1648,12 +1725,13 @@ class KeyOverlayWindow(QWidget):
 
     def _paint_preset_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
         """配置調整モード専用のプリセット選択＆編集バーを描画する。"""
+        theme = self._theme
         bar_h = 28
         bar_rect = QRectF(8, top_y, width - 16, bar_h)
         bar_path = QPainterPath()
         bar_path.addRoundedRect(bar_rect, 6, 6)
-        painter.fillPath(bar_path, QColor(15, 23, 42, 215))
-        painter.setPen(QPen(QColor(251, 191, 36, 150), 1.0))
+        painter.fillPath(bar_path, QColor(theme.surface_bg))
+        painter.setPen(QPen(QColor(theme.surface_border), 1.0))
         painter.drawPath(bar_path)
 
         btn_h = 22
@@ -1661,7 +1739,7 @@ class KeyOverlayWindow(QWidget):
 
         label_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
         painter.setFont(label_font)
-        painter.setPen(QColor("#FDE68A"))
+        painter.setPen(QColor(theme.text_secondary))
         x = 14
         label_w = 50
         painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "プリセット")
@@ -1686,12 +1764,12 @@ class KeyOverlayWindow(QWidget):
         select_path = QPainterPath()
         select_path.addRoundedRect(QRectF(self._preset_select_rect), 4, 4)
         is_sel_hover = self._hovered_btn == "preset_select"
-        painter.fillPath(
-            select_path,
-            QColor(51, 65, 85, 235) if is_sel_hover else QColor(30, 41, 59, 230),
-        )
+        sel_bg = QColor(theme.key_idle_bg)
+        if is_sel_hover:
+            sel_bg = sel_bg.darker(108) if theme.is_light else sel_bg.lighter(122)
+        painter.fillPath(select_path, sel_bg)
         painter.setPen(
-            QPen(QColor("#FCD34D") if is_sel_hover else QColor(251, 191, 36, 160), 1.1)
+            QPen(QColor(theme.accent) if is_sel_hover else QColor(theme.surface_border), 1.1)
         )
         painter.drawPath(select_path)
 
@@ -1700,13 +1778,74 @@ class KeyOverlayWindow(QWidget):
         painter.setFont(sel_font)
         fm = QFontMetrics(sel_font)
         elided_name = fm.elidedText(preset_name, Qt.TextElideMode.ElideRight, max(20, select_w - 22))
-        painter.setPen(QColor("#FEF3C7") if self._active_preset is not None else QColor("#94A3B8"))
+        painter.setPen(
+            QColor(theme.text_primary) if self._active_preset is not None else QColor(theme.text_muted)
+        )
         painter.drawText(
             QRect(x + 6, btn_y, max(16, select_w - 20), btn_h),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             elided_name,
         )
-        painter.setPen(QColor("#FBBF24"))
+        painter.setPen(QColor(theme.accent))
+        painter.drawText(
+            QRect(x + select_w - 16, btn_y, 14, btn_h),
+            Qt.AlignmentFlag.AlignCenter,
+            "▾",
+        )
+
+        return top_y + bar_h + 6
+
+    def _paint_theme_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
+        """配置調整モード専用のカラーテーマ選択バー（英語統一名称 9 種）を描画する。"""
+        theme = self._theme
+        bar_h = 28
+        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        bar_path = QPainterPath()
+        bar_path.addRoundedRect(bar_rect, 6, 6)
+        painter.fillPath(bar_path, QColor(theme.surface_bg))
+        painter.setPen(QPen(QColor(theme.surface_border), 1.0))
+        painter.drawPath(bar_path)
+
+        btn_h = 22
+        btn_y = top_y + (bar_h - btn_h) // 2
+
+        label_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+        painter.setFont(label_font)
+        painter.setPen(QColor(theme.text_secondary))
+        x = 14
+        label_w = 50
+        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "Theme")
+        x += label_w + 4
+
+        select_w = max(80, int(bar_rect.right()) - x - 4)
+        self._theme_select_rect = QRect(x, btn_y, select_w, btn_h)
+        select_path = QPainterPath()
+        select_path.addRoundedRect(QRectF(self._theme_select_rect), 4, 4)
+        is_sel_hover = self._hovered_btn == "theme_select"
+        sel_bg = QColor(theme.key_idle_bg)
+        if is_sel_hover:
+            sel_bg = sel_bg.darker(108) if theme.is_light else sel_bg.lighter(122)
+        painter.fillPath(select_path, sel_bg)
+        painter.setPen(
+            QPen(QColor(theme.accent) if is_sel_hover else QColor(theme.surface_border), 1.1)
+        )
+        painter.drawPath(select_path)
+
+        # スウォッチ色チップ
+        swatch_rect = QRectF(x + 7, btn_y + 5, 12, 12)
+        painter.setBrush(QColor(theme.swatch_hex))
+        painter.setPen(QPen(QColor(theme.surface_border), 1.0))
+        painter.drawRoundedRect(swatch_rect, 3, 3)
+
+        sel_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+        painter.setFont(sel_font)
+        painter.setPen(QColor(theme.text_primary))
+        painter.drawText(
+            QRect(x + 24, btn_y, max(16, select_w - 40), btn_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            theme.display_name,
+        )
+        painter.setPen(QColor(theme.accent))
         painter.drawText(
             QRect(x + select_w - 16, btn_y, 14, btn_h),
             Qt.AlignmentFlag.AlignCenter,
@@ -1726,28 +1865,29 @@ class KeyOverlayWindow(QWidget):
         danger: bool = False,
         accent: str = "cyan",
     ) -> None:
+        theme = self._theme
         path = QPainterPath()
         path.addRoundedRect(QRectF(rect), 4, 4)
         if not enabled:
-            bg = QColor(30, 41, 59, 120)
-            border = QColor(71, 85, 105, 120)
-            fg = QColor("#475569")
+            bg = QColor(theme.surface_bg_subtle)
+            border = QColor(theme.surface_border)
+            fg = QColor(theme.text_muted)
         elif danger:
-            bg = QColor(220, 38, 38, 240) if hovered else QColor(127, 29, 29, 225)
+            bg = QColor(220, 38, 38, 240) if hovered else QColor(153, 27, 27, 225)
             border = QColor("#FCA5A5") if hovered else QColor("#F87171")
             fg = QColor("#FFFFFF")
         elif accent == "amber":
-            bg = QColor(217, 119, 6, 235) if hovered else QColor(69, 42, 8, 225)
+            bg = QColor(217, 119, 6, 235) if hovered else QColor(120, 53, 15, 220)
             border = QColor("#FDE68A") if hovered else QColor("#FBBF24")
             fg = QColor("#FFFFFF") if hovered else QColor("#FEF3C7")
         elif hovered:
-            bg = QColor(14, 165, 233, 230)
-            border = QColor("#7DD3FC")
-            fg = QColor("#FFFFFF")
+            bg = QColor(theme.accent_strong)
+            border = QColor(theme.accent_soft)
+            fg = QColor(theme.text_on_accent)
         else:
-            bg = QColor(30, 41, 59, 230)
-            border = QColor("#38BDF8")
-            fg = QColor("#E0F2FE")
+            bg = QColor(theme.key_idle_bg)
+            border = QColor(theme.accent)
+            fg = QColor(theme.text_primary)
 
         painter.fillPath(path, bg)
         painter.setPen(QPen(border, 1.1))
@@ -1767,6 +1907,7 @@ class KeyOverlayWindow(QWidget):
         reserve_right: int = 0,
         now: float = 0.0,
     ) -> int:
+        theme = self._theme
         bar_h = _LOCK_BTN_HEIGHT
         pressed = self.engine.get_pressed_badges()
 
@@ -1775,22 +1916,29 @@ class KeyOverlayWindow(QWidget):
         path = QPainterPath()
         path.addRoundedRect(bar_rect, 6, 6)
         paused = self._is_streamer_recording_paused()
-        painter.fillPath(path, QColor(45, 24, 8, 175) if paused else QColor(15, 23, 42, 165))
-        painter.setPen(
-            QPen(QColor(251, 191, 36, 130) if paused else QColor(148, 163, 184, 90), 1.0)
-        )
+        if paused:
+            paused_bg = QColor(254, 243, 199, 235) if theme.is_light else QColor(45, 24, 8, 175)
+            paused_border = QColor(217, 119, 6, 190) if theme.is_light else QColor(251, 191, 36, 130)
+            painter.fillPath(path, paused_bg)
+            painter.setPen(QPen(paused_border, 1.0))
+        else:
+            painter.fillPath(path, QColor(theme.surface_bg))
+            painter.setPen(QPen(QColor(theme.surface_border), 1.0))
         painter.drawPath(path)
 
         max_x = int(bar_rect.right()) - 6
         x = 14
         painter.setFont(self._font_banner)
-        painter.setPen(QColor("#FCD34D") if paused else QColor("#94A3B8"))
+        if paused:
+            painter.setPen(QColor("#B45309") if theme.is_light else QColor("#FCD34D"))
+        else:
+            painter.setPen(QColor(theme.text_muted))
         painter.drawText(QRect(x, top_y, 34, bar_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
         x += 36
 
         if paused:
             painter.setFont(self._font_small_bold)
-            painter.setPen(QColor("#FEF3C7"))
+            painter.setPen(QColor("#92400E") if theme.is_light else QColor("#FEF3C7"))
             painter.drawText(
                 QRect(x, top_y, max(10, max_x - x), bar_h),
                 Qt.AlignmentFlag.AlignVCenter,
@@ -1809,30 +1957,30 @@ class KeyOverlayWindow(QWidget):
                 w_rect = QRectF(x, top_y + 4, pill_w, bar_h - 8)
                 w_path = QPainterPath()
                 w_path.addRoundedRect(w_rect, 4, 4)
-                painter.fillPath(w_path, QColor(14, 116, 144, 225))
-                painter.setPen(QPen(QColor("#67E8F9"), 1.0))
+                painter.fillPath(w_path, QColor(theme.accent_strong))
+                painter.setPen(QPen(QColor(theme.accent_soft), 1.0))
                 painter.drawPath(w_path)
                 painter.setFont(self._font_small_bold)
-                painter.setPen(QColor("#FFFFFF"))
+                painter.setPen(QColor(theme.text_on_accent))
                 painter.drawText(w_rect, Qt.AlignmentFlag.AlignCenter, elided_w)
                 x += int(pill_w) + 5
 
-        # 裏パレット有効中は紫色の「裏」インジケーターを表示
+        # 裏パレット有効中は紫系の「裏」インジケーターを表示
         if self.engine.is_back_palette_active():
             back_rect = QRectF(x, top_y + 4, 24, bar_h - 8)
             back_path = QPainterPath()
             back_path.addRoundedRect(back_rect, 4, 4)
-            painter.fillPath(back_path, QColor(126, 34, 206, 235))
-            painter.setPen(QPen(QColor("#D8B4FE"), 1.0))
+            painter.fillPath(back_path, QColor(theme.back_kw_active_bg))
+            painter.setPen(QPen(QColor(theme.back_kw_active_border), 1.0))
             painter.drawPath(back_path)
             painter.setFont(self._font_small_bold)
-            painter.setPen(QColor("#FFFFFF"))
+            painter.setPen(QColor(theme.back_kw_active_text))
             painter.drawText(back_rect, Qt.AlignmentFlag.AlignCenter, "裏")
             x += 29
 
         if not pressed:
             painter.setFont(self._font_banner)
-            painter.setPen(QColor("#64748B"))
+            painter.setPen(QColor(theme.text_muted))
             painter.drawText(QRect(x, top_y, max(10, max_x - x), bar_h), Qt.AlignmentFlag.AlignVCenter, "—")
         else:
             for badge in pressed:
@@ -1864,13 +2012,14 @@ class KeyOverlayWindow(QWidget):
         alpha: float,
         is_newest: bool,
     ) -> None:
+        theme = self._theme
         painter.save()
 
         anim_on = self.config.enable_animations
         entry_age = max(0.0, now - entry.started_at)
         effective_alpha = alpha
 
-        # グラフィカルアニメーション ON 時: スライドイン・フェードイン・サイバーハイライト
+        # グラフィカルアニメーション ON 時: スライドイン・フェードイン・テーマハイライト
         if anim_on:
             if entry_age < 0.18:
                 t = entry_age / 0.18
@@ -1888,14 +2037,16 @@ class KeyOverlayWindow(QWidget):
             sweep_path = QPainterPath()
             sweep_path.addRoundedRect(sweep_rect, 6, 6)
             grad = QLinearGradient(sweep_rect.left(), sweep_rect.top(), sweep_rect.right(), sweep_rect.top())
-            if entry.is_back_palette:
-                grad.setColorAt(0.0, QColor(232, 121, 249, int(105 * flash_eased)))
-                grad.setColorAt(0.45, QColor(168, 85, 247, int(45 * flash_eased)))
-                grad.setColorAt(1.0, QColor(168, 85, 247, 0))
-            else:
-                grad.setColorAt(0.0, QColor(56, 189, 248, int(95 * flash_eased)))
-                grad.setColorAt(0.45, QColor(14, 165, 233, int(40 * flash_eased)))
-                grad.setColorAt(1.0, QColor(14, 165, 233, 0))
+            base_sweep = QColor(theme.back_kw_active_border if entry.is_back_palette else theme.accent)
+            c0 = QColor(base_sweep)
+            c0.setAlpha(int((105 if entry.is_back_palette else 95) * flash_eased))
+            c1 = QColor(base_sweep)
+            c1.setAlpha(int((45 if entry.is_back_palette else 40) * flash_eased))
+            c2 = QColor(base_sweep)
+            c2.setAlpha(0)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.45, c1)
+            grad.setColorAt(1.0, c2)
             painter.fillPath(sweep_path, grad)
 
         x = 10
@@ -1905,15 +2056,16 @@ class KeyOverlayWindow(QWidget):
             is_holding = entry.ended_at is None
             if anim_on and is_holding:
                 pulse = 0.55 + 0.45 * math.sin(now * 8.0)
-                glow_color = (
-                    QColor(232, 121, 249, int(110 * pulse))
-                    if entry.is_back_palette
-                    else QColor(56, 189, 248, int(115 * pulse))
+                glow_color = QColor(
+                    theme.back_kw_active_border if entry.is_back_palette else theme.accent
                 )
+                glow_color.setAlpha(int(115 * pulse))
                 painter.fillRect(QRect(2, y + 2, 7, row_h - 4), glow_color)
             accent_color = (
-                QColor("#E879F9") if (is_holding and entry.is_back_palette) else QColor("#38BDF8")
-            ) if is_holding else QColor("#64748B")
+                QColor(theme.back_kw_active_border)
+                if (is_holding and entry.is_back_palette)
+                else QColor(theme.accent)
+            ) if is_holding else QColor(theme.text_muted)
             painter.fillRect(QRect(4, y + 4, 3, row_h - 8), accent_color)
 
         # 1. フレーム数 / 秒 / ミリ秒表示（設定した FPS・単位・フォントサイズに合わせて幅を自動拡張）
@@ -1937,11 +2089,15 @@ class KeyOverlayWindow(QWidget):
             frame_rect = QRect(x, y + 3, frame_w, row_h - 6)
             path = QPainterPath()
             path.addRoundedRect(QRectF(frame_rect), 4, 4)
-            painter.fillPath(path, QColor(15, 23, 42, 185))
+            painter.fillPath(path, QColor(theme.surface_bg))
             if anim_on and entry.ended_at is None:
-                painter.setPen(QPen(QColor(56, 189, 248, 150), 1.0))
+                active_border = QColor(theme.accent)
+                active_border.setAlpha(170)
+                painter.setPen(QPen(active_border, 1.0))
                 painter.drawPath(path)
-            painter.setPen(QColor("#38BDF8") if entry.ended_at is None else QColor("#CBD5E1"))
+            painter.setPen(
+                QColor(theme.accent) if entry.ended_at is None else QColor(theme.text_secondary)
+            )
             painter.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, duration_text)
             x += frame_w + 6
 
@@ -1954,19 +2110,19 @@ class KeyOverlayWindow(QWidget):
             dir_path.addRoundedRect(QRectF(dir_rect), 5, 5)
             is_neutral = dir_text == "・"
             if is_neutral:
-                painter.fillPath(dir_path, QColor(15, 23, 42, 110))
-                painter.setPen(QColor("#475569"))
+                painter.fillPath(dir_path, QColor(theme.surface_bg_subtle))
+                painter.setPen(QColor(theme.text_muted))
             else:
                 if anim_on:
                     dir_grad = QLinearGradient(dir_rect.left(), dir_rect.top(), dir_rect.left(), dir_rect.bottom())
-                    dir_grad.setColorAt(0.0, QColor(18, 52, 82, 230))
-                    dir_grad.setColorAt(1.0, QColor(10, 28, 46, 230))
+                    dir_grad.setColorAt(0.0, QColor(theme.dir_bg_top))
+                    dir_grad.setColorAt(1.0, QColor(theme.dir_bg_bottom))
                     painter.fillPath(dir_path, dir_grad)
                 else:
-                    painter.fillPath(dir_path, QColor(12, 36, 56, 220))
-                painter.setPen(QPen(QColor("#38BDF8"), 1.2))
+                    painter.fillPath(dir_path, QColor(theme.dir_bg_top))
+                painter.setPen(QPen(QColor(theme.dir_border), 1.2))
                 painter.drawPath(dir_path)
-                painter.setPen(QColor("#7DD3FC"))
+                painter.setPen(QColor(theme.dir_text))
 
             painter.setFont(self._font_dir)
             painter.drawText(dir_rect, Qt.AlignmentFlag.AlignCenter, dir_text)
@@ -2022,13 +2178,13 @@ class KeyOverlayWindow(QWidget):
             kw_path = QPainterPath()
             kw_path.addRoundedRect(kw_rect, 5, 5)
             if used_back_kw:
-                bg_color = QColor(88, 28, 135, 230) if is_active_row else QColor(46, 16, 75, 210)
-                border_color = QColor("#E879F9") if is_active_row else QColor(192, 132, 252, 175)
-                text_color = QColor("#FFFFFF") if is_active_row else QColor("#F3E8FF")
+                bg_color = QColor(theme.back_kw_active_bg if is_active_row else theme.back_kw_bg)
+                border_color = QColor(theme.back_kw_active_border if is_active_row else theme.back_kw_border)
+                text_color = QColor(theme.back_kw_active_text if is_active_row else theme.back_kw_text)
             else:
-                bg_color = QColor(42, 28, 6, 225) if is_active_row else QColor(15, 23, 42, 200)
-                border_color = QColor("#FBBF24") if is_active_row else QColor(251, 191, 36, 130)
-                text_color = QColor("#FFFFFF") if is_active_row else QColor("#FEF3C7")
+                bg_color = QColor(theme.kw_active_bg if is_active_row else theme.kw_bg)
+                border_color = QColor(theme.kw_active_border if is_active_row else theme.kw_border)
+                text_color = QColor(theme.kw_active_text if is_active_row else theme.kw_text)
 
             if anim_on and is_active_row:
                 pulse = 0.55 + 0.45 * math.sin(now * 8.0)
@@ -2042,8 +2198,12 @@ class KeyOverlayWindow(QWidget):
 
             if anim_on:
                 kw_grad = QLinearGradient(kw_rect.left(), kw_rect.top(), kw_rect.left(), kw_rect.bottom())
-                kw_grad.setColorAt(0.0, bg_color.lighter(115))
-                kw_grad.setColorAt(1.0, bg_color.darker(110))
+                top_c = bg_color.lighter(112)
+                bot_c = bg_color.darker(108)
+                top_c.setAlpha(bg_color.alpha())
+                bot_c.setAlpha(bg_color.alpha())
+                kw_grad.setColorAt(0.0, top_c)
+                kw_grad.setColorAt(1.0, bot_c)
                 painter.fillPath(kw_path, kw_grad)
             else:
                 painter.fillPath(kw_path, bg_color)
@@ -2070,9 +2230,10 @@ class KeyOverlayWindow(QWidget):
         alpha: float,
         now: float = 0.0,
     ) -> int:
-        bg_hex, held_bg_hex, border_hex, text_hex = _CATEGORY_COLORS.get(
+        theme = self._theme
+        bg_hex, held_bg_hex, border_hex, text_hex = theme.category_colors.get(
             badge.category,
-            _CATEGORY_COLORS[KeyCategory.ACTION],
+            theme.category_colors[KeyCategory.ACTION],
         )
         painter.setFont(font)
         fm = QFontMetrics(font)
@@ -2085,7 +2246,7 @@ class KeyOverlayWindow(QWidget):
 
         bg_color = QColor(held_bg_hex if is_held else bg_hex)
         border_color = QColor(border_hex)
-        text_color = QColor("#FFFFFF" if is_held else text_hex)
+        text_color = QColor(theme.held_badge_text if is_held else text_hex)
 
         if alpha < 1.0:
             bg_color.setAlphaF(bg_color.alphaF() * alpha)
@@ -2114,7 +2275,8 @@ class KeyOverlayWindow(QWidget):
             painter.fillPath(path, grad)
 
             # 上辺ハイライト
-            painter.setPen(QPen(QColor(255, 255, 255, int((75 if is_held else 42) * alpha)), 0.9))
+            hi_alpha = int((75 if is_held else (36 if theme.is_light else 42)) * alpha)
+            painter.setPen(QPen(QColor(255, 255, 255, hi_alpha), 0.9))
             painter.drawLine(
                 QPoint(int(rect.left()) + 4, int(rect.top()) + 1),
                 QPoint(int(rect.right()) - 4, int(rect.top()) + 1),

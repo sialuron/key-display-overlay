@@ -1,8 +1,8 @@
 """大画面モード下部ドックの入力ビジュアライザ描画モジュール（QPainter ベクター描画）。
 
-外部画像アセットや商標ロゴを一切使わず、以下の 3 デバイスをオリジナル描画する:
+外部画像アセットや商標ロゴを一切使わず、以下の 3 デバイスを選択テーマ配色でオリジナル描画する:
 - 70%（71キー）キーボード（メイン＋ナビゲーション＋独立矢印キー、ファンクション行・テンキーなし）
-- サイドボタン付きゲーミングマウス（LMB / RMB / MMB / Wheel↑↓ / MB5・MB4 サイドボタン）
+- サイドボタン＆X/Y加速方向矢印付きゲーミングマウス（LMB / RMB / MMB / Wheel↑↓ / MB5・MB4 / X・Y 移動矢印）
 - Xbox 互換配置ゲームパッド（非対称アナログスティック / 十字キー / A・B・X・Y / LB・RB / LT・RT、中央は汎用インジケーター）
 """
 
@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 )
 
 from ..models import KeyCategory
+from ..themes import ThemePalette, get_theme
 from ..visualizer_state import (
     KEYBOARD_70_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
@@ -46,26 +47,28 @@ def _draw_card_frame(
     rect: QRectF,
     title: str,
     *,
+    theme: ThemePalette,
     font_family: str,
-    accent: QColor,
     active_dot: bool = False,
     edit_mode: bool = False,
 ) -> QRectF:
-    """各デバイスカード共通の半透明ダークガラス枠を描画し、内側コンテンツ領域を返す。"""
+    """各デバイスカード共通のテーマ対応ガラス枠を描画し、内側コンテンツ領域を返す。"""
     path = QPainterPath()
     path.addRoundedRect(rect, 10, 10)
 
     grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-    grad.setColorAt(0.0, QColor(14, 21, 36, 198))
-    grad.setColorAt(1.0, QColor(8, 12, 22, 208))
+    grad.setColorAt(0.0, QColor(theme.card_bg_top))
+    grad.setColorAt(1.0, QColor(theme.card_bg_bottom))
     painter.fillPath(path, grad)
 
-    border_col = QColor(accent)
-    border_col.setAlpha(95)
-    painter.setPen(QPen(border_col, 1.1))
+    painter.setPen(QPen(QColor(theme.card_border), 1.15))
     painter.drawPath(path)
 
-    header_h = max(17.0, min(20.0, rect.height() * 0.13)) if edit_mode else max(13.0, min(16.0, rect.height() * 0.10))
+    header_h = (
+        max(17.0, min(20.0, rect.height() * 0.13))
+        if edit_mode
+        else max(13.0, min(16.0, rect.height() * 0.10))
+    )
     header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
     painter.setFont(header_font)
 
@@ -74,12 +77,12 @@ def _draw_card_frame(
         dot_r = 3.0
         dot_y = rect.top() + 3.5 + (header_h - dot_r * 2.0) * 0.5
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#34D399"))
+        painter.setBrush(QColor("#10B981") if theme.is_light else QColor("#34D399"))
         painter.drawEllipse(QRectF(text_x, dot_y, dot_r * 2.0, dot_r * 2.0))
         text_x += 9.0
 
     title_right_reserve = 52.0 if edit_mode else 18.0
-    painter.setPen(QColor(148, 163, 184, 215))
+    painter.setPen(QColor(theme.card_title))
     painter.drawText(
         QRectF(text_x, rect.top() + 2.5, max(20.0, rect.width() - title_right_reserve), header_h),
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -102,29 +105,27 @@ def _paint_hidden_card_overlay(
     card_rect: QRectF,
     title: str,
     *,
+    theme: ThemePalette,
     font_family: str,
 ) -> None:
     """ロック解除中に OFF にされたカードへグレーアウト＋大きな「非表示」オーバーレイを描画する。"""
     path = QPainterPath()
     path.addRoundedRect(card_rect, 10, 10)
 
-    # カード全体をグレーアウトする半透明マット層
-    painter.fillPath(path, QColor(30, 36, 48, 195))
-    painter.setPen(QPen(QColor(148, 163, 184, 175), 1.4, Qt.PenStyle.DashLine))
+    painter.fillPath(path, QColor(theme.hidden_overlay_bg))
+    painter.setPen(QPen(QColor(theme.hidden_overlay_border), 1.4, Qt.PenStyle.DashLine))
     painter.drawPath(path)
 
-    # 左上タイトルは読める状態で再描画
     header_h = max(17.0, min(20.0, card_rect.height() * 0.13))
     header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
     painter.setFont(header_font)
-    painter.setPen(QColor(148, 163, 184, 215))
+    painter.setPen(QColor(theme.card_title))
     painter.drawText(
         QRectF(card_rect.left() + 9.0, card_rect.top() + 2.5, max(20.0, card_rect.width() - 56.0), header_h),
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
         title,
     )
 
-    # カード中央に大きく「非表示」を表示
     body_rect = QRectF(
         card_rect.left() + 6.0,
         card_rect.top() + header_h + 4.0,
@@ -137,10 +138,10 @@ def _paint_hidden_card_overlay(
     big_font.setWeight(QFont.Weight.ExtraBold)
     painter.setFont(big_font)
 
-    # 文字の視認性を高めるドロップシャドウ + 高コントラスト文字
-    painter.setPen(QColor(10, 14, 24, 220))
+    shadow_col = QColor(255, 255, 255, 160) if theme.is_light else QColor(10, 14, 24, 220)
+    painter.setPen(shadow_col)
     painter.drawText(body_rect.translated(1.5, 1.5), Qt.AlignmentFlag.AlignCenter, "非表示")
-    painter.setPen(QColor(226, 232, 240, 235))
+    painter.setPen(QColor(theme.hidden_overlay_text))
     painter.drawText(body_rect, Qt.AlignmentFlag.AlignCenter, "非表示")
 
 
@@ -192,6 +193,7 @@ def paint_input_visualizer_dock(
     area_rect: QRect,
     state: InputVisualizerState,
     *,
+    theme: ThemePalette | None = None,
     show_keyboard: bool = True,
     show_mouse: bool = True,
     show_gamepad: bool = True,
@@ -207,6 +209,7 @@ def paint_input_visualizer_dock(
     `edit_mode=True`（ロック解除中）は 3 デバイスすべてを表示して右上に ON/OFF ボタンを配置し、
     OFF のデバイスはグレーアウト＋「非表示」表示にする。戻り値は各 ON/OFF ボタンのヒット矩形辞書。
     """
+    active_theme = theme or get_theme(None)
     raw_rects = compute_visualizer_dock_rects(
         area_rect.width(),
         area_rect.height(),
@@ -246,6 +249,7 @@ def paint_input_visualizer_dock(
                 painter,
                 QRectF(qrect),
                 state,
+                theme=active_theme,
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
@@ -256,6 +260,7 @@ def paint_input_visualizer_dock(
                 painter,
                 QRectF(qrect),
                 state,
+                theme=active_theme,
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
@@ -266,6 +271,7 @@ def paint_input_visualizer_dock(
                 painter,
                 QRectF(qrect),
                 state,
+                theme=active_theme,
                 enable_animations=enable_animations,
                 font_family=font_family,
                 now=now,
@@ -281,6 +287,7 @@ def paint_input_visualizer_dock(
                     painter,
                     QRectF(qrect),
                     title_map.get(key, key.upper()),
+                    theme=active_theme,
                     font_family=font_family,
                 )
                 painter.restore()
@@ -305,6 +312,7 @@ def _paint_keyboard_card(
     card_rect: QRectF,
     state: InputVisualizerState,
     *,
+    theme: ThemePalette,
     enable_animations: bool,
     font_family: str,
     now: float,
@@ -314,8 +322,8 @@ def _paint_keyboard_card(
         painter,
         card_rect,
         "KEYBOARD (70%)",
+        theme=theme,
         font_family=font_family,
-        accent=QColor("#38BDF8"),
         edit_mode=edit_mode,
     )
 
@@ -338,6 +346,7 @@ def _paint_keyboard_card(
             unit=unit,
             gap=gap,
             state=state,
+            theme=theme,
             enable_animations=enable_animations,
             font_family=font_family,
             now=now,
@@ -353,6 +362,7 @@ def _paint_keycap(
     unit: float,
     gap: float,
     state: InputVisualizerState,
+    theme: ThemePalette,
     enable_animations: bool,
     font_family: str,
     now: float,
@@ -372,27 +382,27 @@ def _paint_keycap(
     rect = QRectF(x, y, w, h)
 
     if keycap.category == KeyCategory.MOVEMENT:
-        idle_bg = QColor(14, 38, 58, 225)
-        active_bg = QColor(14, 165, 233, 250)
-        idle_border = QColor(56, 189, 248, 145)
-        active_border = QColor("#E0F2FE")
-        idle_fg = QColor("#BAE6FD")
+        idle_bg = QColor(theme.key_move_idle_bg)
+        active_bg = QColor(theme.key_move_active_bg)
+        idle_border = QColor(theme.key_move_idle_border)
+        active_border = QColor(theme.key_active_border)
+        idle_fg = QColor(theme.key_move_idle_fg)
     elif keycap.category == KeyCategory.MODIFIER:
-        idle_bg = QColor(31, 22, 54, 220)
-        active_bg = QColor(124, 58, 237, 250)
-        idle_border = QColor(167, 139, 250, 125)
-        active_border = QColor("#EDE9FE")
-        idle_fg = QColor("#DDD6FE")
+        idle_bg = QColor(theme.key_mod_idle_bg)
+        active_bg = QColor(theme.key_mod_active_bg)
+        idle_border = QColor(theme.key_mod_idle_border)
+        active_border = QColor(theme.key_active_border)
+        idle_fg = QColor(theme.key_mod_idle_fg)
     else:
-        idle_bg = QColor(22, 31, 48, 220)
-        active_bg = QColor(2, 132, 199, 248)
-        idle_border = QColor(100, 116, 139, 130)
-        active_border = QColor("#7DD3FC")
-        idle_fg = QColor("#CBD5E1")
+        idle_bg = QColor(theme.key_idle_bg)
+        active_bg = QColor(theme.key_active_bg)
+        idle_border = QColor(theme.key_idle_border)
+        active_border = QColor(theme.key_active_border)
+        idle_fg = QColor(theme.key_idle_fg)
 
     bg = _blend_color(idle_bg, active_bg, glow)
     border = _blend_color(idle_border, active_border, glow)
-    fg = _blend_color(idle_fg, QColor("#FFFFFF"), glow)
+    fg = _blend_color(idle_fg, QColor(theme.key_active_fg), glow)
 
     radius = max(2.4, unit * 0.13)
     path = QPainterPath()
@@ -407,14 +417,13 @@ def _paint_keycap(
         painter.drawPath(halo_path)
 
     grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-    grad.setColorAt(0.0, bg.lighter(115 if glow > 0.1 else 108))
-    grad.setColorAt(1.0, bg.darker(110))
+    grad.setColorAt(0.0, bg.lighter(110 if glow > 0.1 else 104))
+    grad.setColorAt(1.0, bg.darker(108))
     painter.fillPath(path, grad)
 
     painter.setPen(QPen(border, 1.35 if glow > 0.3 else 0.9))
     painter.drawPath(path)
 
-    # ラベル文字サイズをキー幅・文字数に合わせて自動調整
     base_pt = max(5.2, min(9.5, unit * 0.33))
     lbl_len = len(keycap.label)
     if keycap.w_u <= 1.05:
@@ -437,6 +446,7 @@ def _paint_mouse_card(
     card_rect: QRectF,
     state: InputVisualizerState,
     *,
+    theme: ThemePalette,
     enable_animations: bool,
     font_family: str,
     now: float,
@@ -446,8 +456,8 @@ def _paint_mouse_card(
         painter,
         card_rect,
         "MOUSE",
+        theme=theme,
         font_family=font_family,
-        accent=QColor("#F59E0B"),
         edit_mode=edit_mode,
     )
 
@@ -460,7 +470,6 @@ def _paint_mouse_card(
     g_mb5 = state.glow_for("MOUSE_MB5", now, fade_sec=fade)
     g_mb4 = state.glow_for("MOUSE_MB4", now, fade_sec=fade)
 
-    # 左側サイドボタンのスペースを確保した上でマウス本体を中央やや右に配置
     body_h = content.height() * 0.94
     body_w = min(content.width() * 0.66, body_h * 0.64)
     side_reserve = max(14.0, body_w * 0.24)
@@ -470,7 +479,6 @@ def _paint_mouse_card(
     body_y = content.top() + (content.height() - body_h) * 0.5
     body_rect = QRectF(body_x, body_y, body_w, body_h)
 
-    # マウス本体シルエット（丸みのあるゲーミングマウス形状）
     cx = body_rect.center().x()
     top_y = body_rect.top()
     bot_y = body_rect.bottom()
@@ -514,73 +522,66 @@ def _paint_mouse_card(
     )
     body_path.closeSubpath()
 
-    # 本体ベース塗り
     body_grad = QLinearGradient(cx, top_y, cx, bot_y)
-    body_grad.setColorAt(0.0, QColor(30, 41, 59, 235))
-    body_grad.setColorAt(1.0, QColor(15, 23, 42, 240))
+    body_grad.setColorAt(0.0, QColor(theme.device_body_top))
+    body_grad.setColorAt(1.0, QColor(theme.device_body_bottom))
     painter.fillPath(body_path, body_grad)
 
-    # 左右ボタン（本体シルエットにクリップして描画）
-    amber = QColor(245, 158, 11, 248)
-    idle_btn = QColor(36, 48, 70, 220)
+    active_btn = QColor(theme.mouse_btn_active)
+    idle_btn = QColor(theme.mouse_btn_idle)
 
     painter.save()
     painter.setClipPath(body_path)
 
     lmb_rect = QRectF(left_x - 4, top_y - 2, (cx - left_x) + 3.5, (split_y - top_y) + 2)
-    painter.fillRect(lmb_rect, _blend_color(idle_btn, amber, g_lmb))
+    painter.fillRect(lmb_rect, _blend_color(idle_btn, active_btn, g_lmb))
 
     rmb_rect = QRectF(cx + 0.5, top_y - 2, (right_x - cx) + 4.0, (split_y - top_y) + 2)
-    painter.fillRect(rmb_rect, _blend_color(idle_btn, amber, g_rmb))
+    painter.fillRect(rmb_rect, _blend_color(idle_btn, active_btn, g_rmb))
 
-    # 左右ボタンの分割線
-    painter.setPen(QPen(QColor(15, 23, 42, 230), 1.8))
+    painter.setPen(QPen(QColor(theme.device_split_line), 1.6))
     painter.drawLine(QPointF(cx, top_y), QPointF(cx, split_y))
     painter.drawLine(QPointF(left_x - 2, split_y), QPointF(right_x + 2, split_y))
     painter.restore()
 
-    # マウス本体外枠
-    painter.setPen(QPen(QColor(148, 163, 184, 155), 1.3))
+    painter.setPen(QPen(QColor(theme.device_body_border), 1.3))
     painter.drawPath(body_path)
 
-    # L / R ラベル
     btn_font = QFont(font_family, max(7, int(round(body_w * 0.14))), QFont.Weight.Bold)
     painter.setFont(btn_font)
-    painter.setPen(_blend_color(QColor("#CBD5E1"), QColor("#FFFFFF"), g_lmb))
+    painter.setPen(_blend_color(QColor(theme.text_secondary), QColor(theme.text_on_accent), g_lmb))
     painter.drawText(
         QRectF(left_x + 2, top_y + body_h * 0.13, body_w * 0.42, body_h * 0.22),
         Qt.AlignmentFlag.AlignCenter,
         "L",
     )
-    painter.setPen(_blend_color(QColor("#CBD5E1"), QColor("#FFFFFF"), g_rmb))
+    painter.setPen(_blend_color(QColor(theme.text_secondary), QColor(theme.text_on_accent), g_rmb))
     painter.drawText(
         QRectF(cx + body_w * 0.06, top_y + body_h * 0.13, body_w * 0.42, body_h * 0.22),
         Qt.AlignmentFlag.AlignCenter,
         "R",
     )
 
-    # スクロールホイール（中央クリック + 上下スクロール発光）
     wh_w = max(8.0, body_w * 0.19)
     wh_h = max(18.0, body_h * 0.24)
     wh_rect = QRectF(cx - wh_w * 0.5, top_y + body_h * 0.11, wh_w, wh_h)
     wh_path = QPainterPath()
     wh_path.addRoundedRect(wh_rect, wh_w * 0.45, wh_w * 0.45)
 
-    emerald = QColor(52, 211, 153, 250)
-    wh_base = QColor(15, 23, 42, 245)
-    wh_col = _blend_color(wh_base, amber, g_mmb)
+    wheel_active = QColor(theme.mouse_wheel_active)
+    wh_base = QColor(theme.mouse_wheel_idle)
+    wh_col = _blend_color(wh_base, active_btn, g_mmb)
     if max(g_wh_up, g_wh_dn) > g_mmb:
-        wh_col = _blend_color(wh_col, emerald, max(g_wh_up, g_wh_dn) * 0.85)
+        wh_col = _blend_color(wh_col, wheel_active, max(g_wh_up, g_wh_dn) * 0.85)
     painter.fillPath(wh_path, wh_col)
     painter.setPen(
         QPen(
-            _blend_color(QColor("#94A3B8"), QColor("#FEF3C7"), max(g_mmb, g_wh_up, g_wh_dn)),
+            _blend_color(QColor(theme.device_body_border), QColor(theme.text_on_accent), max(g_mmb, g_wh_up, g_wh_dn)),
             1.2,
         )
     )
     painter.drawPath(wh_path)
 
-    # ホイール上下方向インジケーター（▲ / ▼）
     tri_r = max(2.4, wh_w * 0.28)
     up_center_y = wh_rect.top() + wh_h * 0.24
     dn_center_y = wh_rect.bottom() - wh_h * 0.24
@@ -593,7 +594,7 @@ def _paint_mouse_card(
             QPointF(cx + tri_r, up_center_y + tri_r * 0.7),
         ]
     )
-    painter.setBrush(_blend_color(QColor(100, 116, 139, 175), QColor("#A7F3D0"), g_wh_up))
+    painter.setBrush(_blend_color(QColor(theme.text_muted), wheel_active, g_wh_up))
     painter.drawPolygon(up_poly)
 
     dn_poly = QPolygonF(
@@ -603,16 +604,18 @@ def _paint_mouse_card(
             QPointF(cx + tri_r, dn_center_y - tri_r * 0.7),
         ]
     )
-    painter.setBrush(_blend_color(QColor(100, 116, 139, 175), QColor("#A7F3D0"), g_wh_dn))
+    painter.setBrush(_blend_color(QColor(theme.text_muted), wheel_active, g_wh_dn))
     painter.drawPolygon(dn_poly)
 
-    # 左側面サイドボタン（上: MB5 前進 / 下: MB4 戻る）
+    # 左側面サイドボタン（上: MB5 / 下: MB4）
     side_w = max(8.5, body_w * 0.17)
     side_h = max(16.0, body_h * 0.19)
     side_x = left_x - side_w + 2.0
     mb5_rect = QRectF(side_x, top_y + body_h * 0.34, side_w, side_h)
     mb4_rect = QRectF(side_x, mb5_rect.bottom() + max(3.5, body_h * 0.035), side_w, side_h)
 
+    side_idle = QColor(theme.mouse_side_idle)
+    side_active = QColor(theme.mouse_side_active)
     side_font = QFont(font_family, max(6, int(round(body_w * 0.115))), QFont.Weight.Bold)
     for s_rect, s_glow, s_label in (
         (mb5_rect, g_mb5, "5"),
@@ -621,17 +624,18 @@ def _paint_mouse_card(
         s_path = QPainterPath()
         s_path.addRoundedRect(s_rect, 3.5, 3.5)
         if enable_animations and s_glow > 0.05:
-            halo = QColor(251, 146, 60, int(140 * s_glow))
+            halo = QColor(side_active)
+            halo.setAlpha(int(140 * s_glow))
             painter.setPen(QPen(halo, 2.2))
             painter.drawPath(s_path)
-        s_bg = _blend_color(QColor(30, 41, 59, 235), QColor(249, 115, 22, 252), s_glow)
-        s_border = _blend_color(QColor("#F59E0B"), QColor("#FEF3C7"), s_glow)
+        s_bg = _blend_color(side_idle, side_active, s_glow)
+        s_border = _blend_color(QColor(theme.accent), QColor(theme.text_on_accent), s_glow)
         painter.fillPath(s_path, s_bg)
         painter.setPen(QPen(s_border, 1.35 if s_glow > 0.2 else 1.0))
         painter.drawPath(s_path)
 
         painter.setFont(side_font)
-        painter.setPen(_blend_color(QColor("#FDE68A"), QColor("#FFFFFF"), s_glow))
+        painter.setPen(_blend_color(QColor(theme.text_primary), QColor(theme.text_on_accent), s_glow))
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
     # 下部パームエリア: X 軸・Y 軸の移動／加速方向インジケーター（4方向矢印＋合成ベクトル矢印）
@@ -645,6 +649,7 @@ def _paint_mouse_card(
         radius=radar_r,
         mx=mx,
         my=my,
+        theme=theme,
         enable_animations=enable_animations,
     )
 
@@ -656,20 +661,19 @@ def _paint_mouse_motion_axes(
     radius: float,
     mx: float,
     my: float,
+    theme: ThemePalette,
     enable_animations: bool,
 ) -> None:
     """マウス本体パーム部に X 軸・Y 軸の移動／加速方向矢印と合成ベクトル矢印を描画する。"""
     mag = min(1.0, math.hypot(mx, my))
 
-    # 背景センサー円
-    painter.setBrush(QColor(10, 16, 28, 220))
-    ring_col = _blend_color(QColor(71, 85, 105, 130), QColor(56, 189, 248, 220), mag)
+    painter.setBrush(QColor(theme.radar_bg))
+    ring_col = _blend_color(QColor(theme.radar_ring), QColor(theme.accent), mag)
     painter.setPen(QPen(ring_col, 1.2 if mag > 0.05 else 0.95))
     painter.drawEllipse(center, radius, radius)
 
-    # 基準 X 軸（水平） / Y 軸（垂直）のガイドライン
     axis_span = radius * 0.68
-    painter.setPen(QPen(QColor(71, 85, 105, 105), 0.9))
+    painter.setPen(QPen(QColor(theme.radar_axis_idle), 0.9))
     painter.drawLine(
         QPointF(center.x() - axis_span, center.y()),
         QPointF(center.x() + axis_span, center.y()),
@@ -679,37 +683,44 @@ def _paint_mouse_motion_axes(
         QPointF(center.x(), center.y() + axis_span),
     )
 
-    # X 軸・Y 軸それぞれの移動成分バー（X = シアン系、Y = エメラルド系）
     x_pos = max(0.0, mx)
     x_neg = max(0.0, -mx)
-    y_pos = max(0.0, my)  # 下方向
-    y_neg = max(0.0, -my)  # 上方向
+    y_pos = max(0.0, my)
+    y_neg = max(0.0, -my)
+
+    x_col = QColor(theme.radar_x_active)
+    y_col = QColor(theme.radar_y_active)
+    vec_col = QColor(theme.radar_vec_active)
 
     if x_pos > 0.04:
-        painter.setPen(QPen(QColor(56, 189, 248, int(110 + 145 * x_pos)), 2.1))
+        c = QColor(x_col)
+        c.setAlpha(int(110 + 145 * x_pos))
+        painter.setPen(QPen(c, 2.1))
         painter.drawLine(center, QPointF(center.x() + axis_span * x_pos, center.y()))
     elif x_neg > 0.04:
-        painter.setPen(QPen(QColor(56, 189, 248, int(110 + 145 * x_neg)), 2.1))
+        c = QColor(x_col)
+        c.setAlpha(int(110 + 145 * x_neg))
+        painter.setPen(QPen(c, 2.1))
         painter.drawLine(center, QPointF(center.x() - axis_span * x_neg, center.y()))
 
     if y_pos > 0.04:
-        painter.setPen(QPen(QColor(52, 211, 153, int(110 + 145 * y_pos)), 2.1))
+        c = QColor(y_col)
+        c.setAlpha(int(110 + 145 * y_pos))
+        painter.setPen(QPen(c, 2.1))
         painter.drawLine(center, QPointF(center.x(), center.y() + axis_span * y_pos))
     elif y_neg > 0.04:
-        painter.setPen(QPen(QColor(52, 211, 153, int(110 + 145 * y_neg)), 2.1))
+        c = QColor(y_col)
+        c.setAlpha(int(110 + 145 * y_neg))
+        painter.setPen(QPen(c, 2.1))
         painter.drawLine(center, QPointF(center.x(), center.y() - axis_span * y_neg))
 
-    # 4 方向軸チップ矢印（左/右 = X 軸、上/下 = Y 軸）
     tip_offset = radius * 0.86
     head_len = max(3.2, radius * 0.24)
     head_w = max(2.4, radius * 0.19)
-    idle_arrow = QColor(71, 85, 105, 165)
-    x_active = QColor(125, 211, 252, 252)
-    y_active = QColor(110, 231, 183, 252)
+    idle_arrow = QColor(theme.radar_axis_idle)
     painter.setPen(Qt.PenStyle.NoPen)
 
-    # 右 (+X)
-    painter.setBrush(_blend_color(idle_arrow, x_active, x_pos))
+    painter.setBrush(_blend_color(idle_arrow, x_col, x_pos))
     painter.drawPolygon(
         QPolygonF(
             [
@@ -719,8 +730,7 @@ def _paint_mouse_motion_axes(
             ]
         )
     )
-    # 左 (-X)
-    painter.setBrush(_blend_color(idle_arrow, x_active, x_neg))
+    painter.setBrush(_blend_color(idle_arrow, x_col, x_neg))
     painter.drawPolygon(
         QPolygonF(
             [
@@ -730,8 +740,7 @@ def _paint_mouse_motion_axes(
             ]
         )
     )
-    # 上 (-Y)
-    painter.setBrush(_blend_color(idle_arrow, y_active, y_neg))
+    painter.setBrush(_blend_color(idle_arrow, y_col, y_neg))
     painter.drawPolygon(
         QPolygonF(
             [
@@ -741,8 +750,7 @@ def _paint_mouse_motion_axes(
             ]
         )
     )
-    # 下 (+Y)
-    painter.setBrush(_blend_color(idle_arrow, y_active, y_pos))
+    painter.setBrush(_blend_color(idle_arrow, y_col, y_pos))
     painter.drawPolygon(
         QPolygonF(
             [
@@ -753,7 +761,6 @@ def _paint_mouse_motion_axes(
         )
     )
 
-    # 2D 合成加速ベクトル矢印（斜め移動も一目で分かるアンバー発光矢印）
     if mag > 0.05:
         angle = math.atan2(my, mx)
         vec_len = radius * (0.28 + 0.56 * mag)
@@ -762,17 +769,20 @@ def _paint_mouse_motion_axes(
             center.y() + math.sin(angle) * vec_len,
         )
         if enable_animations:
-            glow_pen = QPen(QColor(251, 191, 36, int(110 * mag)), 4.0)
+            glow_c = QColor(theme.accent)
+            glow_c.setAlpha(int(115 * mag))
+            glow_pen = QPen(glow_c, 4.0)
             glow_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(glow_pen)
             painter.drawLine(center, tip)
 
-        vec_pen = QPen(QColor(254, 243, 199, int(170 + 85 * mag)), 1.9)
+        vec_c = QColor(vec_col)
+        vec_c.setAlpha(int(180 + 75 * mag))
+        vec_pen = QPen(vec_c, 1.9)
         vec_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(vec_pen)
         painter.drawLine(center, tip)
 
-        # ベクトル先端の三角形矢じり
         v_head = max(3.6, radius * 0.25)
         v_wing = 0.52
         p1 = QPointF(
@@ -784,12 +794,11 @@ def _paint_mouse_motion_axes(
             tip.y() - math.sin(angle + v_wing) * v_head,
         )
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#FEF3C7"))
+        painter.setBrush(vec_col)
         painter.drawPolygon(QPolygonF([tip, p1, p2]))
 
-    # 中央原点ドット
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#FBBF24") if mag > 0.05 else QColor(148, 163, 184, 150))
+    painter.setBrush(QColor(theme.accent) if mag > 0.05 else QColor(theme.text_muted))
     painter.drawEllipse(center, 2.0, 2.0)
 
 
@@ -798,6 +807,7 @@ def _paint_gamepad_card(
     card_rect: QRectF,
     state: InputVisualizerState,
     *,
+    theme: ThemePalette,
     enable_animations: bool,
     font_family: str,
     now: float,
@@ -808,13 +818,12 @@ def _paint_gamepad_card(
         painter,
         card_rect,
         "GAMEPAD",
+        theme=theme,
         font_family=font_family,
-        accent=QColor("#FB7185"),
         active_dot=state.gamepad_seen,
         edit_mode=edit_mode,
     )
 
-    # 正規化キャンバス（幅:高さ = 1.56:1）を content 内に中央フィット
     pad_w = min(content.width(), content.height() * 1.56)
     pad_h = pad_w / 1.56
     ox = content.left() + (content.width() - pad_w) * 0.5
@@ -824,10 +833,10 @@ def _paint_gamepad_card(
         return QPointF(ox + nx * pad_w, oy + ny * pad_h)
 
     fade = 0.20 if enable_animations else 0.08
-    rose = QColor(244, 63, 94, 248)
-    cyan = QColor(56, 189, 248, 248)
-    idle_ctrl = QColor(30, 41, 59, 235)
-    idle_border = QColor(100, 116, 139, 170)
+    active_pad = QColor(theme.pad_ctrl_active)
+    accent_col_theme = QColor(theme.accent)
+    idle_ctrl = QColor(theme.pad_ctrl_idle)
+    idle_border = QColor(theme.device_body_border)
 
     # 1. 上部アナログトリガー (LT / RT)
     lt_val = max(
@@ -847,20 +856,17 @@ def _paint_gamepad_card(
         t_rect = QRectF(tx, ty, tw, th)
         t_path = QPainterPath()
         t_path.addRoundedRect(t_rect, 4, 4)
-        painter.fillPath(t_path, QColor(15, 23, 42, 225))
+        painter.fillPath(t_path, QColor(theme.device_body_bottom))
         if trig_val > 0.02:
             painter.save()
             painter.setClipPath(t_path)
             fill_h = th * min(1.0, trig_val)
-            painter.fillRect(
-                QRectF(tx, ty + th - fill_h, tw, fill_h),
-                _blend_color(QColor(225, 29, 72, 210), QColor(251, 113, 133, 250), trig_val),
-            )
+            painter.fillRect(QRectF(tx, ty + th - fill_h, tw, fill_h), active_pad)
             painter.restore()
-        painter.setPen(QPen(_blend_color(idle_border, QColor("#FDA4AF"), trig_val), 1.1))
+        painter.setPen(QPen(_blend_color(idle_border, active_pad, trig_val), 1.1))
         painter.drawPath(t_path)
         painter.setFont(trig_font)
-        painter.setPen(_blend_color(QColor("#CBD5E1"), QColor("#FFFFFF"), trig_val))
+        painter.setPen(_blend_color(QColor(theme.text_secondary), QColor(theme.text_on_accent), trig_val))
         painter.drawText(t_rect, Qt.AlignmentFlag.AlignCenter, label)
 
     # 2. ショルダーバンパー (LB / RB)
@@ -874,11 +880,11 @@ def _paint_gamepad_card(
         b_rect = QRectF(bx, by, bw, bh)
         b_path = QPainterPath()
         b_path.addRoundedRect(b_rect, 5, 5)
-        painter.fillPath(b_path, _blend_color(idle_ctrl, rose, glow_v))
-        painter.setPen(QPen(_blend_color(idle_border, QColor("#FFE4E6"), glow_v), 1.2))
+        painter.fillPath(b_path, _blend_color(idle_ctrl, active_pad, glow_v))
+        painter.setPen(QPen(_blend_color(idle_border, QColor(theme.text_on_accent), glow_v), 1.2))
         painter.drawPath(b_path)
         painter.setFont(trig_font)
-        painter.setPen(_blend_color(QColor("#CBD5E1"), QColor("#FFFFFF"), glow_v))
+        painter.setPen(_blend_color(QColor(theme.text_secondary), QColor(theme.text_on_accent), glow_v))
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, label)
 
     # 3. コントローラー本体シルエット（ツイングリップ形状）
@@ -895,26 +901,26 @@ def _paint_gamepad_card(
     shell.closeSubpath()
 
     shell_grad = QLinearGradient(pt(0.5, 0.22), pt(0.5, 0.96))
-    shell_grad.setColorAt(0.0, QColor(34, 45, 66, 238))
-    shell_grad.setColorAt(1.0, QColor(15, 23, 42, 245))
+    shell_grad.setColorAt(0.0, QColor(theme.device_body_top))
+    shell_grad.setColorAt(1.0, QColor(theme.device_body_bottom))
     painter.fillPath(shell, shell_grad)
-    painter.setPen(QPen(QColor(148, 163, 184, 150), 1.35))
+    painter.setPen(QPen(idle_border, 1.35))
     painter.drawPath(shell)
 
     # 4. 中央汎用ガイドリング（商標ロゴは描かず汎用インジケーターのみ）
     guide_c = pt(0.50, 0.34)
     guide_r = pad_h * 0.055
-    painter.setBrush(QColor(15, 23, 42, 235))
+    painter.setBrush(QColor(theme.pad_stick_well))
     painter.setPen(
         QPen(
-            QColor("#34D399") if state.gamepad_seen else QColor(148, 163, 184, 130),
+            QColor("#10B981") if state.gamepad_seen else idle_border,
             1.4,
         )
     )
     painter.drawEllipse(guide_c, guide_r, guide_r)
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(
-        QColor("#6EE7B7") if state.gamepad_seen else QColor(100, 116, 139, 150)
+        QColor("#34D399") if state.gamepad_seen else QColor(theme.text_muted)
     )
     painter.drawEllipse(guide_c, guide_r * 0.36, guide_r * 0.36)
 
@@ -923,12 +929,12 @@ def _paint_gamepad_card(
     g_start = state.glow_for("GP_START", now, fade_sec=fade)
     mini_r = pad_h * 0.040
     for center_pt, g_val, sym in ((pt(0.415, 0.44), g_back, "⧉"), (pt(0.585, 0.44), g_start, "≡")):
-        painter.setBrush(_blend_color(QColor(22, 31, 48, 240), cyan, g_val))
-        painter.setPen(QPen(_blend_color(idle_border, QColor("#E0F2FE"), g_val), 1.1))
+        painter.setBrush(_blend_color(idle_ctrl, accent_col_theme, g_val))
+        painter.setPen(QPen(_blend_color(idle_border, QColor(theme.text_on_accent), g_val), 1.1))
         painter.drawEllipse(center_pt, mini_r, mini_r)
         mini_font = QFont(font_family, max(5, int(round(pad_h * 0.062))), QFont.Weight.Bold)
         painter.setFont(mini_font)
-        painter.setPen(_blend_color(QColor("#CBD5E1"), QColor("#FFFFFF"), g_val))
+        painter.setPen(_blend_color(QColor(theme.text_secondary), QColor(theme.text_on_accent), g_val))
         painter.drawText(
             QRectF(center_pt.x() - mini_r, center_pt.y() - mini_r, mini_r * 2, mini_r * 2),
             Qt.AlignmentFlag.AlignCenter,
@@ -944,6 +950,7 @@ def _paint_gamepad_card(
         ay=state.axis_value("GP_AXIS_LY"),
         click_glow=state.glow_for("GP_LS", now, fade_sec=fade),
         label="L",
+        theme=theme,
         font_family=font_family,
     )
     _paint_analog_stick(
@@ -954,6 +961,7 @@ def _paint_gamepad_card(
         ay=state.axis_value("GP_AXIS_RY"),
         click_glow=state.glow_for("GP_RS", now, fade_sec=fade),
         label="R",
+        theme=theme,
         font_family=font_family,
     )
 
@@ -967,6 +975,7 @@ def _paint_gamepad_card(
         g_down=state.glow_for("GP_DPAD_DOWN", now, fade_sec=fade),
         g_left=state.glow_for("GP_DPAD_LEFT", now, fade_sec=fade),
         g_right=state.glow_for("GP_DPAD_RIGHT", now, fade_sec=fade),
+        theme=theme,
     )
 
     # 7. 右上 A / B / X / Y ダイヤモンドフェイスボタン（Xbox 定番カラー）
@@ -975,28 +984,30 @@ def _paint_gamepad_card(
     face_r = pad_h * 0.058
     face_font = QFont(font_family, max(6, int(round(pad_h * 0.075))), QFont.Weight.Bold)
     face_buttons = (
-        ("GP_Y", "Y", QPointF(0.0, -face_spread), QColor("#FACC15")),
-        ("GP_X", "X", QPointF(-face_spread, 0.0), QColor("#38BDF8")),
-        ("GP_B", "B", QPointF(face_spread, 0.0), QColor("#F87171")),
-        ("GP_A", "A", QPointF(0.0, face_spread), QColor("#4ADE80")),
+        ("GP_Y", "Y", QPointF(0.0, -face_spread), QColor("#CA8A04" if theme.is_light else "#FACC15")),
+        ("GP_X", "X", QPointF(-face_spread, 0.0), QColor("#0284C7" if theme.is_light else "#38BDF8")),
+        ("GP_B", "B", QPointF(face_spread, 0.0), QColor("#DC2626" if theme.is_light else "#F87171")),
+        ("GP_A", "A", QPointF(0.0, face_spread), QColor("#16A34A" if theme.is_light else "#4ADE80")),
     )
-    for code, label, offset, accent_col in face_buttons:
+    face_idle_fill = QColor(theme.pad_stick_well)
+    for code, label, offset, btn_accent in face_buttons:
         g_btn = state.glow_for(code, now, fade_sec=fade)
         bc = QPointF(face_center.x() + offset.x(), face_center.y() + offset.y())
         if enable_animations and g_btn > 0.05:
-            halo_col = QColor(accent_col)
+            halo_col = QColor(btn_accent)
             halo_col.setAlpha(int(145 * g_btn))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(halo_col)
             painter.drawEllipse(bc, face_r + 2.4, face_r + 2.4)
 
-        fill_col = _blend_color(QColor(15, 23, 42, 240), accent_col, g_btn)
+        fill_col = _blend_color(face_idle_fill, btn_accent, g_btn)
         painter.setBrush(fill_col)
-        painter.setPen(QPen(accent_col, 1.5 if g_btn > 0.2 else 1.15))
+        painter.setPen(QPen(btn_accent, 1.5 if g_btn > 0.2 else 1.15))
         painter.drawEllipse(bc, face_r, face_r)
 
         painter.setFont(face_font)
-        text_col = QColor("#0F172A") if g_btn > 0.55 else accent_col
+        active_letter = QColor("#FFFFFF") if theme.is_light else QColor("#0F172A")
+        text_col = active_letter if g_btn > 0.55 else btn_accent
         painter.setPen(text_col)
         painter.drawText(
             QRectF(bc.x() - face_r, bc.y() - face_r, face_r * 2, face_r * 2),
@@ -1014,15 +1025,14 @@ def _paint_analog_stick(
     ay: float,
     click_glow: float,
     label: str,
+    theme: ThemePalette,
     font_family: str,
 ) -> None:
-    # 外周ソケット
-    painter.setBrush(QColor(11, 17, 30, 235))
-    painter.setPen(QPen(QColor(100, 116, 139, 135), 1.1))
+    painter.setBrush(QColor(theme.pad_stick_well))
+    painter.setPen(QPen(QColor(theme.device_body_border), 1.1))
     painter.drawEllipse(center, radius, radius)
 
-    # 薄い十字ガイド
-    painter.setPen(QPen(QColor(71, 85, 105, 90), 0.8))
+    painter.setPen(QPen(QColor(theme.radar_axis_idle), 0.8))
     painter.drawLine(
         QPointF(center.x() - radius * 0.72, center.y()),
         QPointF(center.x() + radius * 0.72, center.y()),
@@ -1032,22 +1042,24 @@ def _paint_analog_stick(
         QPointF(center.x(), center.y() + radius * 0.72),
     )
 
-    # スティック傾き（XInput は上方向が +Y なので描画では符号反転）
     travel = radius * 0.48
     knob_c = QPointF(center.x() + ax * travel, center.y() - ay * travel)
     tilt_mag = min(1.0, (ax * ax + ay * ay) ** 0.5)
 
+    accent_c = QColor(theme.accent)
     if tilt_mag > 0.05:
-        painter.setPen(QPen(QColor(56, 189, 248, int(190 * tilt_mag)), 1.6))
+        line_c = QColor(accent_c)
+        line_c.setAlpha(int(195 * tilt_mag))
+        painter.setPen(QPen(line_c, 1.6))
         painter.drawLine(center, knob_c)
 
     knob_r = radius * 0.56
-    knob_fill = _blend_color(QColor(38, 50, 72, 245), QColor(244, 63, 94, 248), click_glow)
+    knob_fill = _blend_color(QColor(theme.pad_stick_knob), QColor(theme.pad_ctrl_active), click_glow)
     if tilt_mag > 0.05 and click_glow < 0.2:
-        knob_fill = _blend_color(knob_fill, QColor(14, 165, 233, 240), tilt_mag * 0.65)
+        knob_fill = _blend_color(knob_fill, accent_c, tilt_mag * 0.65)
     knob_border = _blend_color(
-        QColor("#94A3B8"),
-        QColor("#7DD3FC") if click_glow < 0.2 else QColor("#FFE4E6"),
+        QColor(theme.device_body_border),
+        accent_c if click_glow < 0.2 else QColor(theme.text_on_accent),
         max(tilt_mag, click_glow),
     )
     painter.setBrush(knob_fill)
@@ -1056,7 +1068,11 @@ def _paint_analog_stick(
 
     font = QFont(font_family, max(5, int(round(radius * 0.45))), QFont.Weight.Bold)
     painter.setFont(font)
-    painter.setPen(QColor("#E2E8F0") if max(tilt_mag, click_glow) > 0.2 else QColor("#94A3B8"))
+    painter.setPen(
+        QColor(theme.text_on_accent)
+        if max(tilt_mag, click_glow) > 0.25
+        else QColor(theme.text_secondary)
+    )
     painter.drawText(
         QRectF(knob_c.x() - knob_r, knob_c.y() - knob_r, knob_r * 2, knob_r * 2),
         Qt.AlignmentFlag.AlignCenter,
@@ -1074,13 +1090,13 @@ def _paint_dpad(
     g_down: float,
     g_left: float,
     g_right: float,
+    theme: ThemePalette,
 ) -> None:
     half_t = arm_thick * 0.5
-    idle_col = QColor(22, 31, 48, 240)
-    active_col = QColor(56, 189, 248, 250)
-    border_idle = QColor(100, 116, 139, 150)
+    idle_col = QColor(theme.pad_ctrl_idle)
+    active_col = QColor(theme.accent)
+    border_idle = QColor(theme.device_body_border)
 
-    # 中央コア
     core_rect = QRectF(center.x() - half_t, center.y() - half_t, arm_thick, arm_thick)
     painter.fillRect(core_rect, idle_col)
 
@@ -1094,5 +1110,5 @@ def _paint_dpad(
         p = QPainterPath()
         p.addRoundedRect(rect, 2.2, 2.2)
         painter.fillPath(p, _blend_color(idle_col, active_col, g_val))
-        painter.setPen(QPen(_blend_color(border_idle, QColor("#E0F2FE"), g_val), 1.0))
+        painter.setPen(QPen(_blend_color(border_idle, QColor(theme.text_on_accent), g_val), 1.0))
         painter.drawPath(p)

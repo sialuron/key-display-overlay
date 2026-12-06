@@ -161,6 +161,22 @@ class TestConfigAndUtils(unittest.TestCase):
             narrow.clamp()
             self.assertEqual(narrow.big_screen_log_width, 300)
 
+    def test_theme_config_save_load_and_clamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "theme_cfg.json"
+            cfg = OverlayConfig(theme="Light Blue")
+            cfg.save(cfg_path)
+            loaded = OverlayConfig.load(cfg_path)
+            self.assertEqual(loaded.theme, "light_blue")
+
+            beige_cfg = OverlayConfig(theme="beige")
+            beige_cfg.save(cfg_path)
+            self.assertEqual(OverlayConfig.load(cfg_path).theme, "beige")
+
+            bad = OverlayConfig(theme="nonexistent")
+            bad.clamp()
+            self.assertEqual(bad.theme, "black")
+
     def test_broken_config_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "broken.json"
