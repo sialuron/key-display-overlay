@@ -23,6 +23,7 @@ FOOTER_RESERVED_HEIGHT = 24
 BIG_SCREEN_LOG_WIDTH = 420
 BIG_SCREEN_LOG_WIDTH_MIN = 300
 BIG_SCREEN_LOG_WIDTH_MAX = 640
+BIG_SCREEN_LOG_LAYOUTS = ("vertical", "horizontal")
 
 
 def compute_row_height_for_font(font_size: int) -> int:
@@ -75,9 +76,10 @@ class OverlayConfig:
     streamer_mode_enabled: bool = False
     streamer_target_exe: str = ""
 
-    # 大画面モード（モニターサイズ化＋右側固定ログ＋下部デバイス入力可視化）
+    # 大画面モード（モニターサイズ化＋右側縦ログ／下部中央横ログ＋下部デバイス入力可視化）
     big_screen_mode: bool = False
     big_screen_log_width: int = BIG_SCREEN_LOG_WIDTH
+    big_screen_log_layout: str = "vertical"  # "vertical" (右・縦読み) | "horizontal" (下部中央・横読み)
     big_screen_show_keyboard: bool = True
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
@@ -156,6 +158,8 @@ class OverlayConfig:
             BIG_SCREEN_LOG_WIDTH_MIN,
             min(BIG_SCREEN_LOG_WIDTH_MAX, int(self.big_screen_log_width)),
         )
+        if self.big_screen_log_layout not in BIG_SCREEN_LOG_LAYOUTS:
+            self.big_screen_log_layout = "vertical"
         self.big_screen_show_keyboard = bool(self.big_screen_show_keyboard)
         self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
         self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)

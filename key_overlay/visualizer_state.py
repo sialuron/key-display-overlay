@@ -298,6 +298,44 @@ def compute_big_screen_log_rect(
     return (safe_w - log_w, 0, log_w, safe_h)
 
 
+def compute_big_screen_horizontal_log_rect(
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int, int, int]:
+    """大画面モードの横読みログパネル矩形 `(x, y, w, h)` を計算する。
+
+    PSO2:NGS の下部サブパレット直上・左下ビジュアライザと右側 DPS 表示の間の
+    中央下部エリア（x≈30.5%〜61.7%, y≈76.5%〜88.3%）に配置する。
+    """
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+
+    x = int(round(safe_w * 0.305))
+    w = max(240, int(round(safe_w * 0.312)))
+    if x + w > safe_w - 8:
+        w = max(180, safe_w - 8 - x)
+    if x + w > safe_w - 8:
+        x = max(8, safe_w - 8 - w)
+
+    y = int(round(safe_h * 0.765))
+    h = max(92, min(200, int(round(safe_h * 0.118))))
+    if y + h > safe_h - 8:
+        y = max(8, safe_h - 8 - h)
+
+    return (x, y, w, h)
+
+
+def compute_big_screen_edit_panel_rect(
+    screen_w: int,
+    screen_h: int,
+    preferred_log_width: int,
+) -> tuple[int, int, int, int]:
+    """大画面・横読みログ編集中のみ右上に表示するコンパクト編集パネルの矩形を返す。"""
+    lx, _ly, lw, _lh = compute_big_screen_log_rect(screen_w, screen_h, preferred_log_width)
+    panel_h = min(max(180, int(screen_h)), 186)
+    return (lx, 0, lw, panel_h)
+
+
 def compute_visualizer_dock_rects(
     area_w: int,
     area_h: int,

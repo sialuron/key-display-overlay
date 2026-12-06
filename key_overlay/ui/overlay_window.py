@@ -48,7 +48,12 @@ from ..logger import JsonlInputLogger
 from ..models import HistoryEntry, InputAction, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
 from ..presets import ActionPreset, PresetManager
 from ..themes import ThemePalette, get_theme, list_themes
-from ..visualizer_state import InputVisualizerState, compute_big_screen_log_rect
+from ..visualizer_state import (
+    InputVisualizerState,
+    compute_big_screen_edit_panel_rect,
+    compute_big_screen_horizontal_log_rect,
+    compute_big_screen_log_rect,
+)
 from ..win32_window import (
     apply_floating_button_style,
     apply_overlay_window_style,
@@ -380,8 +385,11 @@ class KeyOverlayWindow(QWidget):
         self._preset_select_rect = QRect()
         self._preset_edit_rect = QRect()
         self._theme_select_rect = QRect()
+        self._log_layout_vertical_rect = QRect()
+        self._log_layout_horizontal_rect = QRect()
         self._viz_toggle_rects: dict[str, QRect] = {}
         self._big_dev_actions: dict[str, QAction] = {}
+        self._big_log_layout_actions: dict[str, QAction] = {}
         self._theme_actions: dict[str, QAction] = {}
         self._hovered_btn: str | None = None
 
@@ -657,6 +665,17 @@ class KeyOverlayWindow(QWidget):
         elif device == "gamepad":
             self._set_big_screen_device_visibility("gamepad", not self.config.big_screen_show_gamepad)
 
+    def _set_big_screen_log_layout(self, layout: str) -> None:
+        normalized = "horizontal" if layout == "horizontal" else "vertical"
+        if self.config.big_screen_log_layout == normalized:
+            return
+        self.config.big_screen_log_layout = normalized
+        act = self._big_log_layout_actions.get(normalized)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+        self._save_config_safely()
+        self.update()
+
     def _on_open_streamer_mode_dialog(self) -> None:
         dlg = StreamerModeDialog(
             enabled=self.config.streamer_mode_enabled,
@@ -723,6 +742,24 @@ class KeyOverlayWindow(QWidget):
             )
             big_dev_menu.addAction(act_dev)
             self._big_dev_actions[dev_key] = act_dev
+
+        big_layout_menu = menu.addMenu("大画面ログ配置")
+        self._big_log_layout_group = QActionGroup(self)
+        self._big_log_layout_group.setExclusive(True)
+        self._big_log_layout_actions = {}
+        for layout_id, layout_label in (
+            ("vertical", "縦読み（右側固定）"),
+            ("horizontal", "横読み（下部中央）"),
+        ):
+            act_layout = QAction(layout_label, self)
+            act_layout.setCheckable(True)
+            act_layout.setChecked(self.config.big_screen_log_layout == layout_id)
+            act_layout.triggered.connect(
+                lambda _checked, lid=layout_id: self._set_big_screen_log_layout(lid)
+            )
+            self._big_log_layout_group.addAction(act_layout)
+            big_layout_menu.addAction(act_layout)
+            self._big_log_layout_actions[layout_id] = act_layout
 
         act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
         act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
@@ -1217,6 +1254,12 @@ class KeyOverlayWindow(QWidget):
                 popup_pos = self.mapToGlobal(self._theme_select_rect.bottomLeft())
                 self._theme_menu.popup(popup_pos)
                 return
+            if self._log_layout_vertical_rect.contains(pos):
+                self._set_big_screen_log_layout("vertical")
+                return
+            if self._log_layout_horizontal_rect.contains(pos):
+                self._set_big_screen_log_layout("horizontal")
+                return
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
@@ -1269,6 +1312,12 @@ class KeyOverlayWindow(QWidget):
         elif self._theme_select_rect.contains(pos):
             hovered = "theme_select"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._log_layout_vertical_rect.contains(pos):
+            hovered = "layout_vertical"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._log_layout_horizontal_rect.contains(pos):
+            hovered = "layout_horizontal"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
@@ -1313,213 +1362,286 @@ class KeyOverlayWindow(QWidget):
         full_rect = self.rect()
         now = time.monotonic()
         theme = self._theme
-
-        if self.config.big_screen_mode:
-            lx, ly, lw, lh = compute_big_screen_log_rect(
-                full_rect.width(),
-                full_rect.height(),
-                self.config.big_screen_log_width,
-            )
-            log_rect = QRect(lx, ly, lw, lh)
-        else:
-            log_rect = full_rect
-
-        local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
-
-        # --- 右側固定ログパネル（通常モード時はウィンドウ全体）を描画 ---
-        painter.save()
-        painter.translate(log_rect.topLeft())
-
-        # 背景パネル（完全透過 or 半透明テーマ背景）
-        bg_alpha = self.config.panel_background_alpha
-        if not self._click_through:
-            bg_alpha = max(bg_alpha, 155 if theme.is_light else 135)
-        if bg_alpha > 0:
-            r, g, b = theme.panel_bg_rgb
-            panel_path = QPainterPath()
-            panel_path.addRoundedRect(QRectF(local_rect.adjusted(2, 2, -2, -2)), 10, 10)
-            painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
-
-        # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
-        top_y = 8
+        is_big_horizontal = (
+            self.config.big_screen_mode and self.config.big_screen_log_layout == "horizontal"
+        )
         btn_reserve = _FLOATING_BAR_WIDTH + _LOCK_BTN_GAP
-        if not self._click_through:
-            pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
-            banner_w = max(80, local_rect.width() - 16 - btn_reserve)
-            banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
-            banner_path = QPainterPath()
-            banner_path.addRoundedRect(banner_rect, 6, 6)
-            banner_bg = QColor(theme.accent_strong)
-            banner_bg.setAlpha(205)
-            painter.fillPath(banner_path, banner_bg)
-            painter.setFont(self._font_banner)
-            painter.setPen(QColor(theme.text_on_accent))
-            if self.config.big_screen_mode:
-                banner_text = "大画面調整中（右ログ固定）" if banner_w >= 145 else "大画面中"
-            else:
-                banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
-            painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
-            top_y += _LOCK_BTN_HEIGHT + 6
+        if is_big_horizontal:
+            # --- 大画面モード・横読みログ: 編集中のみ右上にコンパクト編集パネルを表示 ---
+            if not self._click_through:
+                ex, ey, ew, eh = compute_big_screen_edit_panel_rect(
+                    full_rect.width(),
+                    full_rect.height(),
+                    self.config.big_screen_log_width,
+                )
+                edit_rect = QRect(ex, ey, ew, eh)
+                edit_local = QRect(0, 0, edit_rect.width(), edit_rect.height())
 
-            # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
-            top_y = self._paint_edit_toolbar(painter, top_y, local_rect.width())
+                painter.save()
+                painter.translate(edit_rect.topLeft())
+                r, g, b = theme.panel_bg_rgb
+                bg_alpha = max(self.config.panel_background_alpha, 165 if theme.is_light else 155)
+                panel_path = QPainterPath()
+                panel_path.addRoundedRect(QRectF(edit_local.adjusted(2, 2, -2, -2)), 10, 10)
+                painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
-            # プリセット選択＆編集ツールバー（配置調整中のみ表示）
-            top_y = self._paint_preset_toolbar(painter, top_y, local_rect.width())
+                pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawRoundedRect(edit_local.adjusted(2, 2, -2, -2), 10, 10)
 
-            # カラーテーマ選択ツールバー（配置調整中のみ表示）
-            top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
+                top_y = 8
+                banner_w = max(80, edit_local.width() - 16 - btn_reserve)
+                banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
+                banner_path = QPainterPath()
+                banner_path.addRoundedRect(banner_rect, 6, 6)
+                banner_bg = QColor(theme.accent_strong)
+                banner_bg.setAlpha(205)
+                painter.fillPath(banner_path, banner_bg)
+                painter.setFont(self._font_banner)
+                painter.setPen(QColor(theme.text_on_accent))
+                banner_text = "大画面調整中（横ログ）" if banner_w >= 145 else "横ログ中"
+                painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
+                top_y += _LOCK_BTN_HEIGHT + 6
 
-            # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
-            if log_rect.x() != 0 or log_rect.y() != 0:
-                offset = log_rect.topLeft()
+                top_y = self._paint_edit_toolbar(painter, top_y, edit_local.width())
+                top_y = self._paint_preset_toolbar(painter, top_y, edit_local.width())
+                top_y = self._paint_theme_toolbar(painter, top_y, edit_local.width())
+                self._paint_log_layout_toolbar(painter, top_y, edit_local.width())
+
+                offset = edit_rect.topLeft()
                 self._font_minus_rect.translate(offset)
                 self._font_plus_rect.translate(offset)
                 self._quit_btn_rect.translate(offset)
                 self._preset_select_rect.translate(offset)
                 self._preset_edit_rect.translate(offset)
                 self._theme_select_rect.translate(offset)
+                self._log_layout_vertical_rect.translate(offset)
+                self._log_layout_horizontal_rect.translate(offset)
+                painter.restore()
+            else:
+                self._clear_edit_toolbar_rects()
 
-            # 右下リサイズハンドル（通常モードのみ）
-            if not self.config.big_screen_mode:
-                painter.setPen(QPen(QColor(theme.accent), 2.0))
-                w, h = local_rect.width(), local_rect.height()
-                painter.drawLine(w - 14, h - 4, w - 4, h - 14)
-                painter.drawLine(w - 9, h - 4, w - 4, h - 9)
-        else:
-            self._font_minus_rect = QRect()
-            self._font_plus_rect = QRect()
-            self._quit_btn_rect = QRect()
-            self._preset_select_rect = QRect()
-            self._preset_edit_rect = QRect()
-            self._theme_select_rect = QRect()
-            self._hovered_btn = None
-
-        # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
-        if self.config.show_current_pressed_bar:
-            reserve_right = btn_reserve if self._click_through else 0
-            top_y = self._paint_current_pressed_bar(
-                painter,
-                top_y,
-                local_rect.width(),
-                reserve_right=reserve_right,
-                now=now,
+            # 下部中央（赤枠位置）の横読みログパネルを描画
+            hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(
+                full_rect.width(),
+                full_rect.height(),
             )
-        elif self._click_through:
-            # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
-            top_y += _LOCK_BTN_HEIGHT + 6
+            horiz_rect = QRect(hx, hy, hw, hh)
+            self._paint_horizontal_log_panel(painter, horiz_rect, now)
 
-        # 格ゲー風キー履歴リスト描画（下部プレイ時間フッター分の余白を確保）
-        entries = self.engine.entries
-        row_h = self.config.row_height
-        footer_h = FOOTER_RESERVED_HEIGHT if self.config.show_session_timer else 0
-        available_h = max(0, local_rect.height() - top_y - 8 - footer_h)
-        visible_count = min(len(entries), self.config.max_rows, max(1, available_h // row_h))
-        visible_entries = entries[:visible_count]
+            # 左下の入力ビジュアライザは横読みログ左端の手前までに収めて重なりを防ぐ
+            viz_right_limit = max(160, horiz_rect.left() - 4)
+        else:
+            if self.config.big_screen_mode:
+                lx, ly, lw, lh = compute_big_screen_log_rect(
+                    full_rect.width(),
+                    full_rect.height(),
+                    self.config.big_screen_log_width,
+                )
+                log_rect = QRect(lx, ly, lw, lh)
+            else:
+                log_rect = full_rect
 
-        if not self.config.newest_on_top:
-            visible_entries = list(reversed(visible_entries))
+            local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
 
-        push_offset = 0.0
-        if self.config.enable_animations and entries:
-            newest_age = max(0.0, now - entries[0].started_at)
-            if newest_age < 0.14:
-                p = newest_age / 0.14
-                eased = 1.0 - (1.0 - p) ** 3
-                push_offset = (1.0 - eased) * (row_h * 0.65)
+            # --- 右側固定ログパネル（通常モード時はウィンドウ全体）を描画 ---
+            painter.save()
+            painter.translate(log_rect.topLeft())
 
-        painter.save()
-        painter.setClipRect(QRect(0, top_y - 2, local_rect.width(), max(0, available_h + 4)))
+            # 背景パネル（完全透過 or 半透明テーマ背景）
+            bg_alpha = self.config.panel_background_alpha
+            if not self._click_through:
+                bg_alpha = max(bg_alpha, 155 if theme.is_light else 135)
+            if bg_alpha > 0:
+                r, g, b = theme.panel_bg_rgb
+                panel_path = QPainterPath()
+                panel_path.addRoundedRect(QRectF(local_rect.adjusted(2, 2, -2, -2)), 10, 10)
+                painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
-        flush_elapsed: float | None = (
-            max(0.0, now - self._idle_flush_started_at)
-            if self._idle_flush_started_at is not None
-            else None
-        )
-        flow_dir = 1.0 if self.config.newest_on_top else -1.0
-        sweep_distance = max(120.0, float(available_h) * 0.65)
+            # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
+            top_y = 8
+            if not self._click_through:
+                pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
-        for idx, entry in enumerate(visible_entries):
-            age_index = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
-            row_alpha = self.config.opacity
-            if self.config.fade_old_rows and visible_count > 1:
-                ratio = age_index / max(1, visible_count - 1)
-                row_alpha = max(0.35, self.config.opacity * (1.0 - 0.50 * ratio))
-
-            is_newest = age_index == 0
-            y_pos = float(top_y + idx * row_h)
-            if push_offset > 0.0 and not is_newest:
-                y_pos = (y_pos - push_offset) if self.config.newest_on_top else (y_pos + push_offset)
-
-            slide_x_flush = 0.0
-            if flush_elapsed is not None:
-                if self.config.enable_animations:
-                    # 上から（または下から）連鎖的に加速しながら一気に流れて消える
-                    order_idx = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
-                    stagger = min(0.16, order_idx * 0.016)
-                    row_t = max(0.0, min(1.0, (flush_elapsed - stagger) / 0.26))
-                    eased_out = row_t * row_t * row_t
-                    y_pos += flow_dir * eased_out * sweep_distance
-                    slide_x_flush = -eased_out * 24.0
-                    row_alpha *= max(0.0, 1.0 - row_t)
+                banner_w = max(80, local_rect.width() - 16 - btn_reserve)
+                banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
+                banner_path = QPainterPath()
+                banner_path.addRoundedRect(banner_rect, 6, 6)
+                banner_bg = QColor(theme.accent_strong)
+                banner_bg.setAlpha(205)
+                painter.fillPath(banner_path, banner_bg)
+                painter.setFont(self._font_banner)
+                painter.setPen(QColor(theme.text_on_accent))
+                if self.config.big_screen_mode:
+                    banner_text = "大画面調整中（縦ログ）" if banner_w >= 145 else "大画面中"
                 else:
-                    row_t = max(0.0, min(1.0, flush_elapsed / 0.22))
-                    y_pos += flow_dir * (row_t * row_t) * (sweep_distance * 0.5)
-                    row_alpha *= max(0.0, 1.0 - row_t)
-                if row_alpha <= 0.01:
-                    continue
+                    banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
+                painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
+                top_y += _LOCK_BTN_HEIGHT + 6
+
+                # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
+                top_y = self._paint_edit_toolbar(painter, top_y, local_rect.width())
+
+                # プリセット選択＆編集ツールバー（配置調整中のみ表示）
+                top_y = self._paint_preset_toolbar(painter, top_y, local_rect.width())
+
+                # カラーテーマ選択ツールバー（配置調整中のみ表示）
+                top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
+
+                # 大画面モード編集中のみログ配置（縦読み／横読み）切替バーを表示
+                if self.config.big_screen_mode:
+                    top_y = self._paint_log_layout_toolbar(painter, top_y, local_rect.width())
+                else:
+                    self._log_layout_vertical_rect = QRect()
+                    self._log_layout_horizontal_rect = QRect()
+
+                # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
+                if log_rect.x() != 0 or log_rect.y() != 0:
+                    offset = log_rect.topLeft()
+                    self._font_minus_rect.translate(offset)
+                    self._font_plus_rect.translate(offset)
+                    self._quit_btn_rect.translate(offset)
+                    self._preset_select_rect.translate(offset)
+                    self._preset_edit_rect.translate(offset)
+                    self._theme_select_rect.translate(offset)
+                    self._log_layout_vertical_rect.translate(offset)
+                    self._log_layout_horizontal_rect.translate(offset)
+
+                # 右下リサイズハンドル（通常モードのみ）
+                if not self.config.big_screen_mode:
+                    painter.setPen(QPen(QColor(theme.accent), 2.0))
+                    w, h = local_rect.width(), local_rect.height()
+                    painter.drawLine(w - 14, h - 4, w - 4, h - 14)
+                    painter.drawLine(w - 9, h - 4, w - 4, h - 9)
+            else:
+                self._clear_edit_toolbar_rects()
+
+            # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
+            if self.config.show_current_pressed_bar:
+                reserve_right = btn_reserve if self._click_through else 0
+                top_y = self._paint_current_pressed_bar(
+                    painter,
+                    top_y,
+                    local_rect.width(),
+                    reserve_right=reserve_right,
+                    now=now,
+                )
+            elif self._click_through:
+                # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
+                top_y += _LOCK_BTN_HEIGHT + 6
+
+            # 格ゲー風キー履歴リスト描画（下部プレイ時間フッター分の余白を確保）
+            entries = self.engine.entries
+            row_h = self.config.row_height
+            footer_h = FOOTER_RESERVED_HEIGHT if self.config.show_session_timer else 0
+            available_h = max(0, local_rect.height() - top_y - 8 - footer_h)
+            visible_count = min(len(entries), self.config.max_rows, max(1, available_h // row_h))
+            visible_entries = entries[:visible_count]
+
+            if not self.config.newest_on_top:
+                visible_entries = list(reversed(visible_entries))
+
+            push_offset = 0.0
+            if self.config.enable_animations and entries:
+                newest_age = max(0.0, now - entries[0].started_at)
+                if newest_age < 0.14:
+                    p = newest_age / 0.14
+                    eased = 1.0 - (1.0 - p) ** 3
+                    push_offset = (1.0 - eased) * (row_h * 0.65)
 
             painter.save()
-            if slide_x_flush != 0.0:
-                painter.translate(slide_x_flush, 0.0)
-            self._paint_history_row(
-                painter,
-                entry,
-                int(round(y_pos)),
-                row_h,
-                local_rect.width(),
-                now,
-                row_alpha,
-                is_newest,
+            painter.setClipRect(QRect(0, top_y - 2, local_rect.width(), max(0, available_h + 4)))
+
+            flush_elapsed: float | None = (
+                max(0.0, now - self._idle_flush_started_at)
+                if self._idle_flush_started_at is not None
+                else None
             )
+            flow_dir = 1.0 if self.config.newest_on_top else -1.0
+            sweep_distance = max(120.0, float(available_h) * 0.65)
+
+            for idx, entry in enumerate(visible_entries):
+                age_index = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
+                row_alpha = self.config.opacity
+                if self.config.fade_old_rows and visible_count > 1:
+                    ratio = age_index / max(1, visible_count - 1)
+                    row_alpha = max(0.35, self.config.opacity * (1.0 - 0.50 * ratio))
+
+                is_newest = age_index == 0
+                y_pos = float(top_y + idx * row_h)
+                if push_offset > 0.0 and not is_newest:
+                    y_pos = (y_pos - push_offset) if self.config.newest_on_top else (y_pos + push_offset)
+
+                slide_x_flush = 0.0
+                if flush_elapsed is not None:
+                    if self.config.enable_animations:
+                        # 上から（または下から）連鎖的に加速しながら一気に流れて消える
+                        order_idx = idx if self.config.newest_on_top else (len(visible_entries) - 1 - idx)
+                        stagger = min(0.16, order_idx * 0.016)
+                        row_t = max(0.0, min(1.0, (flush_elapsed - stagger) / 0.26))
+                        eased_out = row_t * row_t * row_t
+                        y_pos += flow_dir * eased_out * sweep_distance
+                        slide_x_flush = -eased_out * 24.0
+                        row_alpha *= max(0.0, 1.0 - row_t)
+                    else:
+                        row_t = max(0.0, min(1.0, flush_elapsed / 0.22))
+                        y_pos += flow_dir * (row_t * row_t) * (sweep_distance * 0.5)
+                        row_alpha *= max(0.0, 1.0 - row_t)
+                    if row_alpha <= 0.01:
+                        continue
+
+                painter.save()
+                if slide_x_flush != 0.0:
+                    painter.translate(slide_x_flush, 0.0)
+                self._paint_history_row(
+                    painter,
+                    entry,
+                    int(round(y_pos)),
+                    row_h,
+                    local_rect.width(),
+                    now,
+                    row_alpha,
+                    is_newest,
+                )
+                painter.restore()
+
+            # 無操作クリア時のテーマアクセント・スキャンライン演出
+            if flush_elapsed is not None and self.config.enable_animations and available_h > 0:
+                scan_p = min(1.0, flush_elapsed / 0.34)
+                scan_y = (
+                    top_y + scan_p * available_h
+                    if self.config.newest_on_top
+                    else (top_y + available_h) - scan_p * available_h
+                )
+                scan_alpha = int(145 * (1.0 - scan_p))
+                if scan_alpha > 4:
+                    scan_rect = QRectF(8, scan_y - 10, max(20, local_rect.width() - 16), 20)
+                    scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.left(), scan_rect.bottom())
+                    scan_base = QColor(theme.accent)
+                    c0 = QColor(scan_base)
+                    c0.setAlpha(0)
+                    c1 = QColor(scan_base)
+                    c1.setAlpha(scan_alpha)
+                    scan_grad.setColorAt(0.0, c0)
+                    scan_grad.setColorAt(0.5, c1)
+                    scan_grad.setColorAt(1.0, c0)
+                    painter.fillRect(scan_rect, scan_grad)
+
             painter.restore()
 
-        # 無操作クリア時のテーマアクセント・スキャンライン演出
-        if flush_elapsed is not None and self.config.enable_animations and available_h > 0:
-            scan_p = min(1.0, flush_elapsed / 0.34)
-            scan_y = (
-                top_y + scan_p * available_h
-                if self.config.newest_on_top
-                else (top_y + available_h) - scan_p * available_h
-            )
-            scan_alpha = int(145 * (1.0 - scan_p))
-            if scan_alpha > 4:
-                scan_rect = QRectF(8, scan_y - 10, max(20, local_rect.width() - 16), 20)
-                scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.left(), scan_rect.bottom())
-                scan_base = QColor(theme.accent)
-                c0 = QColor(scan_base)
-                c0.setAlpha(0)
-                c1 = QColor(scan_base)
-                c1.setAlpha(scan_alpha)
-                scan_grad.setColorAt(0.0, c0)
-                scan_grad.setColorAt(0.5, c1)
-                scan_grad.setColorAt(1.0, c0)
-                painter.fillRect(scan_rect, scan_grad)
+            # 画面下部の起動時間（プレイ時間）フッター描画
+            if self.config.show_session_timer:
+                self._paint_session_footer(painter, local_rect, now)
 
-        painter.restore()
-
-        # 画面下部の起動時間（プレイ時間）フッター描画
-        if self.config.show_session_timer:
-            self._paint_session_footer(painter, local_rect, now)
-
-        painter.restore()
+            painter.restore()
+            viz_right_limit = log_rect.left()
 
         # --- 大画面モード時: 画面左下のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
-        if self.config.big_screen_mode and log_rect.left() > 160:
-            viz_area = QRect(0, 0, log_rect.left(), full_rect.height())
+        if self.config.big_screen_mode and viz_right_limit > 160:
+            viz_area = QRect(0, 0, viz_right_limit, full_rect.height())
             hovered_viz_dev = (
                 self._hovered_btn[4:]
                 if self._hovered_btn and self._hovered_btn.startswith("viz_")
@@ -1544,6 +1666,17 @@ class KeyOverlayWindow(QWidget):
             self._viz_toggle_rects = {}
 
         painter.end()
+
+    def _clear_edit_toolbar_rects(self) -> None:
+        self._font_minus_rect = QRect()
+        self._font_plus_rect = QRect()
+        self._quit_btn_rect = QRect()
+        self._preset_select_rect = QRect()
+        self._preset_edit_rect = QRect()
+        self._theme_select_rect = QRect()
+        self._log_layout_vertical_rect = QRect()
+        self._log_layout_horizontal_rect = QRect()
+        self._hovered_btn = None
 
     def _paint_session_footer(self, painter: QPainter, rect: QRect, now: float) -> None:
         """画面下部に小さくツール起動時間（プレイ時間）と現在の基準 FPS/単位を描画する。"""
@@ -1853,6 +1986,611 @@ class KeyOverlayWindow(QWidget):
         )
 
         return top_y + bar_h + 6
+
+    def _paint_log_layout_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
+        """大画面モード編集中のみ表示するログ配置（縦読み／横読み）切替バーを描画する。"""
+        theme = self._theme
+        bar_h = 28
+        bar_rect = QRectF(8, top_y, width - 16, bar_h)
+        bar_path = QPainterPath()
+        bar_path.addRoundedRect(bar_rect, 6, 6)
+        painter.fillPath(bar_path, QColor(theme.surface_bg))
+        painter.setPen(QPen(QColor(theme.surface_border), 1.0))
+        painter.drawPath(bar_path)
+
+        btn_h = 22
+        btn_y = top_y + (bar_h - btn_h) // 2
+
+        label_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+        painter.setFont(label_font)
+        painter.setPen(QColor(theme.text_secondary))
+        x = 14
+        label_w = 50
+        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "ログ配置")
+        x += label_w + 4
+
+        avail_w = max(84, int(bar_rect.right()) - x - 4)
+        gap = 4
+        half_w = max(40, (avail_w - gap) // 2)
+        right_w = max(40, avail_w - gap - half_w)
+
+        self._log_layout_vertical_rect = QRect(x, btn_y, half_w, btn_h)
+        self._log_layout_horizontal_rect = QRect(x + half_w + gap, btn_y, right_w, btn_h)
+
+        is_horizontal = self.config.big_screen_log_layout == "horizontal"
+        for rect, text, is_active, hover_key in (
+            (self._log_layout_vertical_rect, "縦読み (右)", not is_horizontal, "layout_vertical"),
+            (self._log_layout_horizontal_rect, "横読み (下)", is_horizontal, "layout_horizontal"),
+        ):
+            is_hover = self._hovered_btn == hover_key
+            btn_path = QPainterPath()
+            btn_path.addRoundedRect(QRectF(rect), 4, 4)
+            if is_active:
+                bg = QColor(theme.accent_strong)
+                border = QColor(theme.accent_soft)
+                fg = QColor(theme.text_on_accent)
+            else:
+                bg = QColor(theme.key_idle_bg)
+                if is_hover:
+                    bg = bg.darker(108) if theme.is_light else bg.lighter(122)
+                border = QColor(theme.accent) if is_hover else QColor(theme.surface_border)
+                fg = QColor(theme.text_primary) if is_hover else QColor(theme.text_secondary)
+
+            painter.fillPath(btn_path, bg)
+            painter.setPen(QPen(border, 1.2 if is_active else 1.0))
+            painter.drawPath(btn_path)
+            painter.setFont(QFont(self.config.font_family, 8, QFont.Weight.Bold))
+            painter.setPen(fg)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+
+        return top_y + bar_h + 6
+
+    def _paint_horizontal_log_panel(
+        self,
+        painter: QPainter,
+        panel_rect: QRect,
+        now: float,
+    ) -> None:
+        """大画面モードの横読みログパネル（下部中央・赤枠位置）を描画する。"""
+        theme = self._theme
+        local_rect = QRect(0, 0, panel_rect.width(), panel_rect.height())
+
+        painter.save()
+        painter.translate(panel_rect.topLeft())
+
+        # パネル背景（編集中は枠が視認できるよう半透明表示、ロック時はユーザー透過度に従う）
+        bg_alpha = self.config.panel_background_alpha
+        if not self._click_through:
+            bg_alpha = max(bg_alpha, 155 if theme.is_light else 135)
+        if bg_alpha > 0:
+            r, g, b = theme.panel_bg_rgb
+            bg_path = QPainterPath()
+            bg_path.addRoundedRect(QRectF(local_rect.adjusted(2, 2, -2, -2)), 10, 10)
+            painter.fillPath(bg_path, QColor(r, g, b, bg_alpha))
+
+        if not self._click_through:
+            pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
+
+        # 上部コンパクトステータスバー（NOW / 武器 / 裏 / プレイ時間）
+        show_top_strip = (
+            self.config.show_current_pressed_bar
+            or self.config.show_session_timer
+            or (not self._click_through)
+        )
+        top_y = 6
+        if show_top_strip:
+            strip_h = 22
+            strip_rect = QRectF(8, top_y, max(40, local_rect.width() - 16), strip_h)
+            strip_path = QPainterPath()
+            strip_path.addRoundedRect(strip_rect, 5, 5)
+            paused = self._is_streamer_recording_paused()
+            if paused:
+                paused_bg = QColor(254, 243, 199, 235) if theme.is_light else QColor(45, 24, 8, 175)
+                paused_bd = QColor(217, 119, 6, 190) if theme.is_light else QColor(251, 191, 36, 130)
+                painter.fillPath(strip_path, paused_bg)
+                painter.setPen(QPen(paused_bd, 1.0))
+            else:
+                painter.fillPath(strip_path, QColor(theme.surface_bg))
+                painter.setPen(QPen(QColor(theme.surface_border), 1.0))
+            painter.drawPath(strip_path)
+
+            right_limit = int(strip_rect.right()) - 6
+            # 右端: プレイ時間表示
+            if self.config.show_session_timer:
+                elapsed_text = format_elapsed_hms(now - self._session_started_at)
+                timer_text = f"PLAY {elapsed_text}"
+                timer_font = QFont("Consolas", 8, QFont.Weight.Bold)
+                timer_fm = QFontMetrics(timer_font)
+                timer_w = timer_fm.horizontalAdvance(timer_text) + 8
+                timer_rect = QRect(right_limit - timer_w, top_y, timer_w, strip_h)
+                painter.setFont(timer_font)
+                painter.setPen(QColor(theme.text_muted))
+                painter.drawText(
+                    timer_rect,
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                    timer_text,
+                )
+                right_limit = timer_rect.left() - 6
+
+            x = 14
+            if self.config.show_current_pressed_bar:
+                painter.setFont(self._font_small_bold)
+                if paused:
+                    painter.setPen(QColor("#B45309") if theme.is_light else QColor("#FCD34D"))
+                else:
+                    painter.setPen(QColor(theme.text_muted))
+                painter.drawText(QRect(x, top_y, 30, strip_h), Qt.AlignmentFlag.AlignVCenter, "NOW")
+                x += 32
+
+                if paused:
+                    painter.setPen(QColor("#92400E") if theme.is_light else QColor("#FEF3C7"))
+                    painter.drawText(
+                        QRect(x, top_y, max(10, right_limit - x), strip_h),
+                        Qt.AlignmentFlag.AlignVCenter,
+                        "⏸ 待機中",
+                    )
+                else:
+                    # 複数武器タブ時のアクティブ武器バッジ
+                    if self._active_preset is not None and len(self._active_preset.weapons) > 1:
+                        w_name = self._active_preset.get_weapon_name(self.engine.active_weapon_index)
+                        w_fm = QFontMetrics(self._font_small_bold)
+                        avail_w = max(24, min(88, right_limit - x - 34))
+                        elided_w = w_fm.elidedText(w_name, Qt.TextElideMode.ElideRight, max(16, avail_w - 10))
+                        pill_w = min(avail_w, w_fm.horizontalAdvance(elided_w) + 10)
+                        if x + pill_w < right_limit - 8:
+                            w_rect = QRectF(x, top_y + 3, pill_w, strip_h - 6)
+                            w_path = QPainterPath()
+                            w_path.addRoundedRect(w_rect, 4, 4)
+                            painter.fillPath(w_path, QColor(theme.accent_strong))
+                            painter.setPen(QPen(QColor(theme.accent_soft), 1.0))
+                            painter.drawPath(w_path)
+                            painter.setFont(self._font_small_bold)
+                            painter.setPen(QColor(theme.text_on_accent))
+                            painter.drawText(w_rect, Qt.AlignmentFlag.AlignCenter, elided_w)
+                            x += int(pill_w) + 5
+
+                    if self.engine.is_back_palette_active() and x + 24 < right_limit:
+                        back_rect = QRectF(x, top_y + 3, 22, strip_h - 6)
+                        back_path = QPainterPath()
+                        back_path.addRoundedRect(back_rect, 4, 4)
+                        painter.fillPath(back_path, QColor(theme.back_kw_active_bg))
+                        painter.setPen(QPen(QColor(theme.back_kw_active_border), 1.0))
+                        painter.drawPath(back_path)
+                        painter.setFont(self._font_small_bold)
+                        painter.setPen(QColor(theme.back_kw_active_text))
+                        painter.drawText(back_rect, Qt.AlignmentFlag.AlignCenter, "裏")
+                        x += 26
+
+                    pressed = self.engine.get_pressed_badges()
+                    if not pressed:
+                        painter.setFont(self._font_small_bold)
+                        painter.setPen(QColor(theme.text_muted))
+                        painter.drawText(
+                            QRect(x, top_y, max(10, right_limit - x), strip_h),
+                            Qt.AlignmentFlag.AlignVCenter,
+                            "—",
+                        )
+                    else:
+                        chip_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
+                        for badge in pressed:
+                            if x > right_limit - 28:
+                                break
+                            used_w = self._draw_badge(
+                                painter,
+                                badge,
+                                x,
+                                top_y + 2,
+                                strip_h - 4,
+                                chip_font,
+                                is_held=True,
+                                alpha=self.config.opacity,
+                                now=now,
+                            )
+                            x += used_w + 4
+            elif not self._click_through:
+                painter.setFont(self._font_small_bold)
+                painter.setPen(QColor(theme.accent))
+                painter.drawText(
+                    QRect(x, top_y, max(20, right_limit - x), strip_h),
+                    Qt.AlignmentFlag.AlignVCenter,
+                    "横読みログ表示エリア",
+                )
+
+            top_y += strip_h + 5
+
+        # 横読みカード群の描画領域
+        cards_y = top_y
+        cards_h = max(48, local_rect.height() - cards_y - 6)
+        avail_w = max(40, local_rect.width() - 16)
+        entries = self.engine.entries
+
+        if not entries:
+            if not self._click_through:
+                painter.setFont(self._font_small_bold)
+                painter.setPen(QColor(theme.text_secondary))
+                painter.drawText(
+                    QRect(8, cards_y, avail_w, cards_h),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "横読みログ（入力すると左 → 右に流れます）",
+                )
+            painter.restore()
+            return
+
+        # 横読みカード内で見切れないようフォントサイズを高さに合わせて安全クランプ
+        dur_pt = min(max(8, self.config.font_size - 3), max(8, int(cards_h * 0.13)))
+        badge_pt = min(self.config.font_size, max(9, int(cards_h * 0.18)))
+        kw_pt = min(max(8, self.config.font_size - 2), max(8, int(cards_h * 0.14)))
+        dir_pt = min(max(10, self.config.font_size), max(10, int(cards_h * 0.20)))
+
+        font_dur = QFont("Consolas", dur_pt, QFont.Weight.Bold)
+        font_badge = QFont(self.config.font_family, badge_pt, QFont.Weight.Bold)
+        font_kw = QFont(self.config.font_family, kw_pt, QFont.Weight.Bold)
+        font_dir = QFont(self.config.font_family, dir_pt, QFont.Weight.Bold)
+
+        fm_dur = QFontMetrics(font_dur)
+        fm_badge = QFontMetrics(font_badge)
+        fm_kw = QFontMetrics(font_kw)
+
+        gap = 10
+        min_card_w = 56
+        max_card_w = min(142, max(84, avail_w))
+
+        # 新しい入力から遡って横幅に収まるカード群を計測し、左→右（古い→新しい）に並べる
+        measured: list[tuple[HistoryEntry, int, str, str, bool]] = []
+        used_w = 0
+        for entry in entries[:24]:
+            duration_text = (
+                entry.format_duration(
+                    now,
+                    mode=self.config.duration_display_mode,
+                    fps=self.config.fps_base,
+                )
+                if self.config.show_frame_count
+                else ""
+            )
+            keyword_text, used_back_kw = (
+                self._active_preset.resolve_for_badges_detail(
+                    entry.badges,
+                    is_back_palette=entry.is_back_palette,
+                    weapon_index=entry.weapon_index,
+                )
+                if self._active_preset is not None
+                else ("", False)
+            )
+
+            dur_w = (fm_dur.horizontalAdvance(duration_text) + 10) if duration_text else 0
+            kw_w = min(max_card_w - 12, fm_kw.horizontalAdvance(keyword_text) + 14) if keyword_text else 0
+
+            # バッジ行の必要幅（2 個以下は横並び、3 個以上は 2 段折り返し想定で幅を抑える）
+            badge_widths = [max(26, fm_badge.horizontalAdvance(b.label) + 12) for b in entry.badges[:4]]
+            has_dir = self.config.wasd_as_direction and bool(entry.direction)
+            dir_w = max(24, int(badge_pt * 1.9)) if has_dir else 0
+            if len(badge_widths) <= 2:
+                row_items_w = sum(badge_widths) + max(0, len(badge_widths) - 1) * 4
+                if has_dir:
+                    row_items_w += dir_w + (4 if badge_widths else 0)
+            else:
+                first_row = badge_widths[:2]
+                second_row = badge_widths[2:]
+                w1 = sum(first_row) + max(0, len(first_row) - 1) * 4 + (dir_w + 4 if has_dir else 0)
+                w2 = sum(second_row) + max(0, len(second_row) - 1) * 4
+                row_items_w = max(w1, w2)
+
+            card_w = max(min_card_w, min(max_card_w, max(dur_w, kw_w, row_items_w) + 14))
+            needed = card_w + (gap if measured else 0)
+            if measured and used_w + needed > avail_w:
+                break
+            if not measured and card_w > avail_w:
+                card_w = avail_w
+            measured.append((entry, card_w, duration_text, keyword_text, used_back_kw))
+            used_w += needed
+
+        ordered = list(reversed(measured))  # 左: 古い → 右: 最新
+        count = len(ordered)
+
+        flush_elapsed: float | None = (
+            max(0.0, now - self._idle_flush_started_at)
+            if self._idle_flush_started_at is not None
+            else None
+        )
+        sweep_distance = max(140.0, float(avail_w) * 0.65)
+
+        painter.save()
+        painter.setClipRect(QRect(6, cards_y - 2, avail_w + 4, cards_h + 4))
+
+        cursor_x = 8.0
+        for idx, (entry, card_w, duration_text, keyword_text, used_back_kw) in enumerate(ordered):
+            age_index = count - 1 - idx  # 0 = 最新（右端）
+            is_newest = age_index == 0
+
+            card_alpha = self.config.opacity
+            if self.config.fade_old_rows and count > 1:
+                ratio = age_index / max(1, count - 1)
+                card_alpha = max(0.40, self.config.opacity * (1.0 - 0.48 * ratio))
+
+            draw_x = cursor_x
+            draw_y = float(cards_y)
+
+            if flush_elapsed is not None:
+                if self.config.enable_animations:
+                    stagger = min(0.16, idx * 0.018)
+                    card_t = max(0.0, min(1.0, (flush_elapsed - stagger) / 0.26))
+                    eased_out = card_t * card_t * card_t
+                    draw_x -= eased_out * sweep_distance
+                    card_alpha *= max(0.0, 1.0 - card_t)
+                else:
+                    card_t = max(0.0, min(1.0, flush_elapsed / 0.22))
+                    draw_x -= (card_t * card_t) * (sweep_distance * 0.5)
+                    card_alpha *= max(0.0, 1.0 - card_t)
+
+            # カード間の方向区切り矢印「›」
+            if idx > 0 and card_alpha > 0.05:
+                painter.save()
+                painter.setOpacity(card_alpha * 0.65)
+                painter.setFont(self._font_small_bold)
+                painter.setPen(QColor(theme.text_muted))
+                painter.drawText(
+                    QRectF(draw_x - gap, draw_y, gap, cards_h),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "›",
+                )
+                painter.restore()
+
+            if card_alpha > 0.01:
+                self._paint_horizontal_entry_card(
+                    painter,
+                    entry,
+                    QRectF(draw_x, draw_y, float(card_w), float(cards_h)),
+                    duration_text=duration_text,
+                    keyword_text=keyword_text,
+                    used_back_kw=used_back_kw,
+                    font_dur=font_dur,
+                    font_badge=font_badge,
+                    font_kw=font_kw,
+                    font_dir=font_dir,
+                    now=now,
+                    alpha=card_alpha,
+                    is_newest=is_newest,
+                )
+
+            cursor_x += card_w + gap
+
+        # 無操作クリア時の縦スキャンライン演出（左→右）
+        if flush_elapsed is not None and self.config.enable_animations and avail_w > 0:
+            scan_p = min(1.0, flush_elapsed / 0.34)
+            scan_x = 8.0 + scan_p * avail_w
+            scan_alpha = int(145 * (1.0 - scan_p))
+            if scan_alpha > 4:
+                scan_rect = QRectF(scan_x - 10, cards_y, 20, cards_h)
+                scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.right(), scan_rect.top())
+                scan_base = QColor(theme.accent)
+                c0 = QColor(scan_base)
+                c0.setAlpha(0)
+                c1 = QColor(scan_base)
+                c1.setAlpha(scan_alpha)
+                scan_grad.setColorAt(0.0, c0)
+                scan_grad.setColorAt(0.5, c1)
+                scan_grad.setColorAt(1.0, c0)
+                painter.fillRect(scan_rect, scan_grad)
+
+        painter.restore()
+        painter.restore()
+
+    def _paint_horizontal_entry_card(
+        self,
+        painter: QPainter,
+        entry: HistoryEntry,
+        card_rect: QRectF,
+        *,
+        duration_text: str,
+        keyword_text: str,
+        used_back_kw: bool,
+        font_dur: QFont,
+        font_badge: QFont,
+        font_kw: QFont,
+        font_dir: QFont,
+        now: float,
+        alpha: float,
+        is_newest: bool,
+    ) -> None:
+        """横読みログの 1 エントリーカード（継続時間＋方向/キーバッジ＋アクションキーワード）を描画する。"""
+        theme = self._theme
+        anim_on = self.config.enable_animations
+        entry_age = max(0.0, now - entry.started_at)
+        is_holding = is_newest and entry.ended_at is None
+
+        painter.save()
+        effective_alpha = alpha
+        if anim_on and is_newest and entry_age < 0.16:
+            t = entry_age / 0.16
+            eased = 1.0 - (1.0 - t) ** 3
+            slide_x = 14.0 * (1.0 - eased)
+            effective_alpha = alpha * (0.25 + 0.75 * eased)
+            painter.translate(slide_x, 0.0)
+
+        painter.setOpacity(effective_alpha)
+
+        # カード背景と枠線
+        card_path = QPainterPath()
+        card_path.addRoundedRect(card_rect, 7, 7)
+        bg = QColor(theme.surface_bg)
+        if is_newest:
+            bg = bg.darker(104) if theme.is_light else bg.lighter(118)
+            bg.setAlpha(min(245, bg.alpha() + 18))
+        painter.fillPath(card_path, bg)
+
+        # 新規入力フラッシュ演出
+        if anim_on and entry_age < 0.26:
+            flash = 1.0 - (entry_age / 0.26)
+            flash_eased = flash * flash
+            base_sweep = QColor(theme.back_kw_active_border if entry.is_back_palette else theme.accent)
+            flash_grad = QLinearGradient(card_rect.left(), card_rect.top(), card_rect.left(), card_rect.bottom())
+            c0 = QColor(base_sweep)
+            c0.setAlpha(int(105 * flash_eased))
+            c1 = QColor(base_sweep)
+            c1.setAlpha(0)
+            flash_grad.setColorAt(0.0, c0)
+            flash_grad.setColorAt(1.0, c1)
+            painter.fillPath(card_path, flash_grad)
+
+        accent_hex = theme.back_kw_active_border if entry.is_back_palette else theme.accent
+        border_col = QColor(accent_hex if is_holding else theme.surface_border)
+        painter.setPen(QPen(border_col, 1.6 if is_holding else 1.0))
+        painter.drawPath(card_path)
+
+        # 最新カード上部のアクセントバー
+        if is_newest:
+            bar_col = QColor(accent_hex if is_holding else theme.text_muted)
+            if anim_on and is_holding:
+                pulse = 0.55 + 0.45 * math.sin(now * 8.0)
+                glow_col = QColor(accent_hex)
+                glow_col.setAlpha(int(110 * pulse))
+                painter.fillRect(
+                    QRectF(card_rect.left() + 6, card_rect.top() + 1, max(8.0, card_rect.width() - 12), 5.0),
+                    glow_col,
+                )
+            painter.fillRect(
+                QRectF(card_rect.left() + 8, card_rect.top() + 2, max(6.0, card_rect.width() - 16), 2.6),
+                bar_col,
+            )
+
+        inner_left = card_rect.left() + 5.0
+        inner_w = max(20.0, card_rect.width() - 10.0)
+        y_top = card_rect.top() + 6.0
+        y_bottom = card_rect.bottom() - 5.0
+
+        # 1. 上段: 継続時間（フレーム数 / 秒 / ms）
+        if duration_text:
+            dur_h = max(13.0, min(18.0, card_rect.height() * 0.17))
+            dur_rect = QRectF(inner_left, y_top, inner_w, dur_h)
+            painter.setFont(font_dur)
+            painter.setPen(QColor(theme.accent) if entry.ended_at is None else QColor(theme.text_secondary))
+            painter.drawText(dur_rect, Qt.AlignmentFlag.AlignCenter, duration_text)
+            y_top += dur_h + 2.0
+
+        # 3. 下段（先に確保）: プリセットアクションキーワード
+        kw_rect: QRectF | None = None
+        if keyword_text:
+            kw_h = max(17.0, min(22.0, card_rect.height() * 0.22))
+            kw_rect = QRectF(inner_left, y_bottom - kw_h, inner_w, kw_h)
+            y_bottom -= kw_h + 3.0
+
+        # 2. 中段: WASD 方向矢印 + キー／マウス／パッドバッジ群
+        mid_h = max(20.0, y_bottom - y_top)
+        has_dir = self.config.wasd_as_direction and bool(entry.direction)
+        badges = list(entry.badges[:4])
+
+        fm_badge = QFontMetrics(font_badge)
+        badge_widths = [max(26, fm_badge.horizontalAdvance(b.label) + 12) for b in badges]
+        badge_h = max(18, min(30, int(mid_h - 4)))
+        dir_w = max(22, min(30, badge_h))
+
+        two_rows = len(badges) >= 3 and mid_h >= 40.0
+        if two_rows:
+            row_badge_h = max(16, min(24, int((mid_h - 4.0) / 2.0)))
+            row1_badges = badges[:2]
+            row1_ws = badge_widths[:2]
+            row2_badges = badges[2:]
+            row2_ws = badge_widths[2:]
+
+            total_rows_h = row_badge_h * 2 + 3
+            r1_y = int(round(y_top + max(0.0, (mid_h - total_rows_h) / 2.0)))
+            r2_y = r1_y + row_badge_h + 3
+
+            # Row 1
+            r1_total_w = sum(row1_ws) + max(0, len(row1_ws) - 1) * 4 + (dir_w + 4 if has_dir else 0)
+            rx = int(round(inner_left + max(0.0, (inner_w - r1_total_w) / 2.0)))
+            if has_dir:
+                self._draw_horizontal_dir_chip(
+                    painter, QRectF(rx, r1_y, dir_w, row_badge_h), entry.direction, font_dir
+                )
+                rx += dir_w + 4
+            for b in row1_badges:
+                held = is_holding and self.engine.is_pressed(b.code)
+                used_w = self._draw_badge(
+                    painter, b, rx, r1_y, row_badge_h, font_badge, is_held=held, alpha=1.0, now=now
+                )
+                rx += used_w + 4
+
+            # Row 2
+            r2_total_w = sum(row2_ws) + max(0, len(row2_ws) - 1) * 4
+            rx2 = int(round(inner_left + max(0.0, (inner_w - r2_total_w) / 2.0)))
+            for b in row2_badges:
+                held = is_holding and self.engine.is_pressed(b.code)
+                used_w = self._draw_badge(
+                    painter, b, rx2, r2_y, row_badge_h, font_badge, is_held=held, alpha=1.0, now=now
+                )
+                rx2 += used_w + 4
+        else:
+            row_y = int(round(y_top + max(0.0, (mid_h - badge_h) / 2.0)))
+            shown_badges = badges[:2] if len(badges) > 2 else badges
+            shown_ws = badge_widths[: len(shown_badges)]
+            total_w = sum(shown_ws) + max(0, len(shown_ws) - 1) * 4 + (dir_w + (4 if shown_ws else 0) if has_dir else 0)
+            rx = int(round(inner_left + max(0.0, (inner_w - total_w) / 2.0)))
+            if has_dir:
+                self._draw_horizontal_dir_chip(
+                    painter, QRectF(rx, row_y, dir_w, badge_h), entry.direction, font_dir
+                )
+                rx += dir_w + 4
+            for b in shown_badges:
+                if rx > inner_left + inner_w - 18:
+                    break
+                held = is_holding and self.engine.is_pressed(b.code)
+                used_w = self._draw_badge(
+                    painter, b, rx, row_y, badge_h, font_badge, is_held=held, alpha=1.0, now=now
+                )
+                rx += used_w + 4
+
+        # 3. 下段キーワードの描画
+        if kw_rect is not None and keyword_text:
+            kw_fm = QFontMetrics(font_kw)
+            kw_elided = kw_fm.elidedText(
+                keyword_text, Qt.TextElideMode.ElideRight, max(18, int(kw_rect.width()) - 8)
+            )
+            kw_path = QPainterPath()
+            kw_path.addRoundedRect(kw_rect, 4, 4)
+            if used_back_kw:
+                bg_c = QColor(theme.back_kw_active_bg if is_holding else theme.back_kw_bg)
+                bd_c = QColor(theme.back_kw_active_border if is_holding else theme.back_kw_border)
+                fg_c = QColor(theme.back_kw_active_text if is_holding else theme.back_kw_text)
+            else:
+                bg_c = QColor(theme.kw_active_bg if is_holding else theme.kw_bg)
+                bd_c = QColor(theme.kw_active_border if is_holding else theme.kw_border)
+                fg_c = QColor(theme.kw_active_text if is_holding else theme.kw_text)
+
+            painter.fillPath(kw_path, bg_c)
+            painter.setPen(QPen(bd_c, 1.2 if is_holding else 1.0))
+            painter.drawPath(kw_path)
+            painter.setFont(font_kw)
+            painter.setPen(fg_c)
+            painter.drawText(kw_rect, Qt.AlignmentFlag.AlignCenter, kw_elided)
+
+        painter.restore()
+
+    def _draw_horizontal_dir_chip(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        dir_text: str,
+        font: QFont,
+    ) -> None:
+        theme = self._theme
+        dir_path = QPainterPath()
+        dir_path.addRoundedRect(rect, 5, 5)
+        if self.config.enable_animations:
+            grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+            grad.setColorAt(0.0, QColor(theme.dir_bg_top))
+            grad.setColorAt(1.0, QColor(theme.dir_bg_bottom))
+            painter.fillPath(dir_path, grad)
+        else:
+            painter.fillPath(dir_path, QColor(theme.dir_bg_top))
+        painter.setPen(QPen(QColor(theme.dir_border), 1.1))
+        painter.drawPath(dir_path)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.dir_text))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, dir_text)
 
     def _draw_toolbar_button(
         self,

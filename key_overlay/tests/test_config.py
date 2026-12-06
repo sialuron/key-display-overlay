@@ -145,6 +145,7 @@ class TestConfigAndUtils(unittest.TestCase):
             cfg = OverlayConfig(
                 big_screen_mode=True,
                 big_screen_log_width=9999,
+                big_screen_log_layout="horizontal",
                 big_screen_show_keyboard=True,
                 big_screen_show_mouse=False,
                 big_screen_show_gamepad=True,
@@ -153,13 +154,15 @@ class TestConfigAndUtils(unittest.TestCase):
             loaded = OverlayConfig.load(cfg_path)
             self.assertTrue(loaded.big_screen_mode)
             self.assertEqual(loaded.big_screen_log_width, 640)
+            self.assertEqual(loaded.big_screen_log_layout, "horizontal")
             self.assertTrue(loaded.big_screen_show_keyboard)
             self.assertFalse(loaded.big_screen_show_mouse)
             self.assertTrue(loaded.big_screen_show_gamepad)
 
-            narrow = OverlayConfig(big_screen_log_width=50)
+            narrow = OverlayConfig(big_screen_log_width=50, big_screen_log_layout="invalid")
             narrow.clamp()
             self.assertEqual(narrow.big_screen_log_width, 300)
+            self.assertEqual(narrow.big_screen_log_layout, "vertical")
 
     def test_theme_config_save_load_and_clamp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

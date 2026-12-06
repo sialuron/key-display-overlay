@@ -10,6 +10,8 @@ from key_overlay.visualizer_state import (
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
+    compute_big_screen_edit_panel_rect,
+    compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
     compute_visualizer_dock_rects,
 )
@@ -211,6 +213,33 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
 
         self.assertEqual(st.mouse_motion_vector(10.8), (0.0, 0.0))
         self.assertFalse(st.has_active_animation(10.8))
+
+    def test_big_screen_horizontal_log_rect_and_edit_panel(self) -> None:
+        for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(screen_w, screen_h)
+            # 赤枠エリア（下部中央: x≈30.5%〜61.7%, y≈76.5%〜88.3%）に収まること
+            self.assertAlmostEqual(hx / screen_w, 0.305, delta=0.01)
+            self.assertAlmostEqual((hx + hw) / screen_w, 0.617, delta=0.015)
+            self.assertAlmostEqual(hy / screen_h, 0.765, delta=0.015)
+            self.assertLessEqual(hy + hh, int(screen_h * 0.90))
+            self.assertGreaterEqual(hh, 92)
+
+            # 左下入力ビジュアライザを横読みログの左端までに配置しても重ならないこと
+            dock_rects = compute_visualizer_dock_rects(
+                hx - 4,
+                screen_h,
+                show_keyboard=True,
+                show_mouse=True,
+                show_gamepad=False,
+            )
+            for dx, _dy, dw, _dh in dock_rects.values():
+                self.assertLessEqual(dx + dw, hx)
+
+            # 横読み編集中に右上に出るコンパクト編集パネルが横読みログと重ならないこと
+            ex, ey, ew, eh = compute_big_screen_edit_panel_rect(screen_w, screen_h, 420)
+            self.assertEqual(ey, 0)
+            self.assertEqual(ex + ew, screen_w)
+            self.assertLess(ey + eh, hy)
 
 
 if __name__ == "__main__":
