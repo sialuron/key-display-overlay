@@ -8,7 +8,7 @@ from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
 from key_overlay.visualizer_state import (
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
-    LEFT_HALF_KEYBOARD_LAYOUT,
+    TKL_KEYBOARD_LAYOUT,
     InputVisualizerState,
     compute_big_screen_log_rect,
     compute_visualizer_dock_rects,
@@ -16,33 +16,59 @@ from key_overlay.visualizer_state import (
 
 
 class TestVisualizerStateAndLayout(unittest.TestCase):
-    def test_left_half_keyboard_layout_valid_and_non_overlapping(self) -> None:
-        codes = {k.code for k in LEFT_HALF_KEYBOARD_LAYOUT}
+    def test_tkl_keyboard_layout_valid_and_non_overlapping(self) -> None:
+        codes = {k.code for k in TKL_KEYBOARD_LAYOUT}
+        # テンキーレス（フルサイズからテンキーを除く）の主要キーがすべて揃っていること
         for required in (
             "KEY_ESC",
             "KEY_F1",
-            "KEY_F5",
+            "KEY_F12",
+            "KEY_PRTSC",
+            "KEY_SCRLK",
+            "KEY_PAUSE",
             "KEY_HANKAKU_ZENKAKU",
             "KEY_1",
-            "KEY_6",
+            "KEY_0",
+            "KEY_BACKSPACE",
             "KEY_TAB",
-            "KEY_W",
+            "KEY_Q",
+            "KEY_P",
+            "KEY_ENTER",
+            "KEY_CAPSLOCK",
             "KEY_A",
-            "KEY_S",
-            "KEY_D",
+            "KEY_L",
             "KEY_LSHIFT",
+            "KEY_RSHIFT",
+            "KEY_Z",
+            "KEY_M",
             "KEY_LCTRL",
+            "KEY_RCTRL",
             "KEY_LALT",
+            "KEY_RALT",
             "KEY_SPACE",
+            "KEY_INS",
+            "KEY_DEL",
+            "KEY_HOME",
+            "KEY_END",
+            "KEY_PGUP",
+            "KEY_PGDN",
+            "KEY_UP",
+            "KEY_DOWN",
+            "KEY_LEFT",
+            "KEY_RIGHT",
         ):
             self.assertIn(required, codes)
 
-        for idx, a in enumerate(LEFT_HALF_KEYBOARD_LAYOUT):
+        # テンキーは含まないこと
+        for numpad_code in ("KEY_NUM0", "KEY_NUM5", "KEY_NUMLOCK"):
+            self.assertNotIn(numpad_code, codes)
+
+        for idx, a in enumerate(TKL_KEYBOARD_LAYOUT):
             self.assertGreaterEqual(a.x_u, 0.0)
             self.assertGreaterEqual(a.y_u, 0.0)
             self.assertLessEqual(a.x_u + a.w_u, KEYBOARD_GRID_WIDTH_U + 1e-6)
             self.assertLessEqual(a.y_u + a.h_u, KEYBOARD_GRID_HEIGHT_U + 1e-6)
-            for b in LEFT_HALF_KEYBOARD_LAYOUT[idx + 1 :]:
+            for b in TKL_KEYBOARD_LAYOUT[idx + 1 :]:
                 overlap_x = (a.x_u < b.x_u + b.w_u - 1e-6) and (b.x_u < a.x_u + a.w_u - 1e-6)
                 overlap_y = (a.y_u < b.y_u + b.h_u - 1e-6) and (b.y_u < a.y_u + a.h_u - 1e-6)
                 self.assertFalse(
@@ -70,12 +96,12 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertEqual(st.glow_for("KEY_W", 11.25, fade_sec=0.20), 0.0)
         self.assertFalse(st.has_active_animation(11.25, fade_sec=0.20))
 
-        # alt_codes（右 Shift で Shift キーが反応）
+        # alt_codes（テンキー Enter で Enter キーが反応）
         st.process_event(
-            InputEvent(DeviceType.KEYBOARD, "KEY_RSHIFT", "RShift", InputAction.PRESS, KeyCategory.MODIFIER, timestamp=12.0)
+            InputEvent(DeviceType.KEYBOARD, "KEY_NUMENTER", "NumEnter", InputAction.PRESS, KeyCategory.ACTION, timestamp=12.0)
         )
-        self.assertTrue(st.is_pressed("KEY_LSHIFT", alt_codes=("KEY_RSHIFT",)))
-        self.assertEqual(st.glow_for("KEY_LSHIFT", 12.0, alt_codes=("KEY_RSHIFT",)), 1.0)
+        self.assertTrue(st.is_pressed("KEY_ENTER", alt_codes=("KEY_NUMENTER",)))
+        self.assertEqual(st.glow_for("KEY_ENTER", 12.0, alt_codes=("KEY_NUMENTER",)), 1.0)
 
         # マウスサイドボタン & ホイール瞬間発光
         st.process_event(
@@ -98,7 +124,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertFalse(st.is_pressed("MOUSE_MB4"))
         self.assertEqual(st.axis_value("GP_AXIS_LX"), 0.0)
 
-    def test_big_screen_log_rect_fixed_right_and_responsive_dock(self) -> None:
+    def test_big_screen_log_rect_fixed_right_and_lower_left_dock(self) -> None:
         # 1920x1080: 右端に固定幅 420px
         lx, ly, lw, lh = compute_big_screen_log_rect(1920, 1080, 420)
         self.assertEqual((lx, ly, lw, lh), (1500, 0, 420, 1080))
@@ -107,7 +133,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         lx2, ly2, lw2, lh2 = compute_big_screen_log_rect(2560, 1440, 420)
         self.assertEqual((lx2, ly2, lw2, lh2), (2140, 0, 420, 1440))
 
-        # 各種モニター解像度で下部ドックの 3 デバイスが重ならず領域内に収まること
+        # 各種モニター解像度で左下の HP/PP バー直上に左寄せ配置され、重なりやはみ出しがないこと
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
             log_x, _, _, _ = compute_big_screen_log_rect(screen_w, screen_h, 420)
             rects = compute_visualizer_dock_rects(
@@ -119,13 +145,16 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             )
             self.assertEqual(set(rects.keys()), {"keyboard", "mouse", "gamepad"})
             ordered = [rects["keyboard"], rects["mouse"], rects["gamepad"]]
+            # 左寄せ配置（左端マージン 10px）
+            self.assertEqual(ordered[0][0], 10)
             for x, y, w, h in ordered:
                 self.assertGreaterEqual(x, 0)
                 self.assertGreaterEqual(y, screen_h // 2)
                 self.assertLessEqual(x + w, log_x)
-                self.assertLessEqual(y + h, screen_h)
+                # 下端の HP/PP ステータス領域（約 9.5%）に被らないこと
+                self.assertLessEqual(y + h, int(screen_h * 0.91))
                 self.assertGreater(w, 50)
-                self.assertGreater(h, 80)
+                self.assertGreater(h, 70)
             # 横方向に重なっていないこと
             self.assertLess(ordered[0][0] + ordered[0][2], ordered[1][0])
             self.assertLess(ordered[1][0] + ordered[1][2], ordered[2][0])

@@ -219,6 +219,7 @@ _SPECIAL_VK_MAP: dict[int, tuple[str, str, KeyCategory]] = {
     0x6E: ("KEY_NUM_DOT", "Num.", KeyCategory.ACTION),
     0x6F: ("KEY_NUM_DIV", "Num/", KeyCategory.ACTION),
     0x90: ("KEY_NUMLOCK", "NumLk", KeyCategory.MODIFIER),
+    0x91: ("KEY_SCRLK", "ScrLk", KeyCategory.ACTION),
     0xA0: ("KEY_LSHIFT", "Shift", KeyCategory.MODIFIER),
     0xA1: ("KEY_RSHIFT", "RShift", KeyCategory.MODIFIER),
     0xA2: ("KEY_LCTRL", "Ctrl", KeyCategory.MODIFIER),
@@ -238,13 +239,14 @@ _SPECIAL_VK_MAP: dict[int, tuple[str, str, KeyCategory]] = {
     0xDD: ("KEY_OEM_6", "]", KeyCategory.ACTION),
     0xDE: ("KEY_OEM_7", "^", KeyCategory.ACTION),
     0xE2: ("KEY_OEM_102", "\\_", KeyCategory.ACTION),
+    0xF2: ("KEY_KANA", "かな", KeyCategory.ACTION),
     0xF3: ("KEY_HANKAKU_ZENKAKU", "半/全", KeyCategory.ACTION),
     0xF4: ("KEY_HANKAKU_ZENKAKU", "半/全", KeyCategory.ACTION),
 }
 
-# JIS キーボードの「半角/全角」は OS/IME 仕様で 0xF3/0xF4 がトグル入れ替わりしたり
+# JIS キーボードの「半角/全角」「かな」は OS/IME 仕様で 0xF3/0xF4 がトグル入れ替わりしたり
 # BREAK（離上）自体が送られない環境があるため、押下時に即座に解放する瞬間入力として扱う
-_INSTANT_TOGGLE_VKEYS = frozenset({0xF3, 0xF4})
+_INSTANT_TOGGLE_VKEYS = frozenset({0xF2, 0xF3, 0xF4})
 
 _WASD_VK_CODES = {ord("W"), ord("A"), ord("S"), ord("D")}
 

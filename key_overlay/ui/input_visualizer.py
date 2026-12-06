@@ -1,7 +1,7 @@
 """大画面モード下部ドックの入力ビジュアライザ描画モジュール（QPainter ベクター描画）。
 
 外部画像アセットや商標ロゴを一切使わず、以下の 3 デバイスをオリジナル描画する:
-- 左半分キーボード（Esc / F1-F5 / 半全・1-6 / Tab・Q-T / Caps・A-G / Shift・Z-B / Ctrl・Win・Alt・Space）
+- テンキーレス（TKL）キーボード（ファンクション・メイン・ナビゲーション・矢印キー一式、テンキーなし）
 - サイドボタン付きゲーミングマウス（LMB / RMB / MMB / Wheel↑↓ / MB5・MB4 サイドボタン）
 - Xbox 互換配置ゲームパッド（非対称アナログスティック / 十字キー / A・B・X・Y / LB・RB / LT・RT、中央は汎用インジケーター）
 """
@@ -23,7 +23,7 @@ from ..models import KeyCategory
 from ..visualizer_state import (
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
-    LEFT_HALF_KEYBOARD_LAYOUT,
+    TKL_KEYBOARD_LAYOUT,
     InputVisualizerState,
     KeycapDef,
     compute_visualizer_dock_rects,
@@ -62,14 +62,14 @@ def _draw_card_frame(
     painter.setPen(QPen(border_col, 1.1))
     painter.drawPath(path)
 
-    header_h = max(14.0, min(18.0, rect.height() * 0.11))
-    header_font = QFont(font_family, max(7, int(round(header_h * 0.50))), QFont.Weight.Bold)
+    header_h = max(13.0, min(16.0, rect.height() * 0.10))
+    header_font = QFont(font_family, max(6, int(round(header_h * 0.48))), QFont.Weight.Bold)
     painter.setFont(header_font)
 
     text_x = rect.left() + 9.0
     if active_dot:
         dot_r = 3.0
-        dot_y = rect.top() + 5.0 + (header_h - dot_r * 2.0) * 0.5
+        dot_y = rect.top() + 4.0 + (header_h - dot_r * 2.0) * 0.5
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#34D399"))
         painter.drawEllipse(QRectF(text_x, dot_y, dot_r * 2.0, dot_r * 2.0))
@@ -77,14 +77,14 @@ def _draw_card_frame(
 
     painter.setPen(QColor(148, 163, 184, 215))
     painter.drawText(
-        QRectF(text_x, rect.top() + 3.0, rect.width() - 18.0, header_h),
+        QRectF(text_x, rect.top() + 2.5, rect.width() - 18.0, header_h),
         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
         title,
     )
 
-    pad_x = max(7.0, rect.width() * 0.035)
-    pad_top = header_h + 6.0
-    pad_bottom = max(7.0, rect.height() * 0.045)
+    pad_x = max(6.5, min(9.5, rect.width() * 0.03))
+    pad_top = header_h + 4.5
+    pad_bottom = max(6.0, min(8.5, rect.height() * 0.045))
     return QRectF(
         rect.left() + pad_x,
         rect.top() + pad_top,
@@ -106,7 +106,7 @@ def paint_input_visualizer_dock(
     font_family: str = "Segoe UI",
     now: float = 0.0,
 ) -> dict[str, QRect]:
-    """大画面モードの画面下部に入力ビジュアライザ群を描画し、各カード矩形を返す。"""
+    """大画面モードの画面左下に入力ビジュアライザ群を描画し、各カード矩形を返す。"""
     raw_rects = compute_visualizer_dock_rects(
         area_rect.width(),
         area_rect.height(),
@@ -170,7 +170,7 @@ def _paint_keyboard_card(
     content = _draw_card_frame(
         painter,
         card_rect,
-        "KEYBOARD (LEFT)",
+        "KEYBOARD (TKL)",
         font_family=font_family,
         accent=QColor("#38BDF8"),
     )
@@ -183,9 +183,9 @@ def _paint_keyboard_card(
     grid_h = unit * KEYBOARD_GRID_HEIGHT_U
     origin_x = content.left() + (content.width() - grid_w) * 0.5
     origin_y = content.top() + (content.height() - grid_h) * 0.5
-    gap = max(1.8, unit * 0.085)
+    gap = max(1.4, unit * 0.08)
 
-    for keycap in LEFT_HALF_KEYBOARD_LAYOUT:
+    for keycap in TKL_KEYBOARD_LAYOUT:
         _paint_keycap(
             painter,
             keycap,
@@ -222,9 +222,9 @@ def _paint_keycap(
     )
 
     x = origin_x + keycap.x_u * unit + gap * 0.5
-    y = origin_y + keycap.y_u * unit + gap * 0.5 + (0.8 if pressed else 0.0)
-    w = max(6.0, keycap.w_u * unit - gap)
-    h = max(6.0, keycap.h_u * unit - gap)
+    y = origin_y + keycap.y_u * unit + gap * 0.5 + (0.7 if pressed else 0.0)
+    w = max(5.0, keycap.w_u * unit - gap)
+    h = max(5.0, keycap.h_u * unit - gap)
     rect = QRectF(x, y, w, h)
 
     if keycap.category == KeyCategory.MOVEMENT:
@@ -250,7 +250,7 @@ def _paint_keycap(
     border = _blend_color(idle_border, active_border, glow)
     fg = _blend_color(idle_fg, QColor("#FFFFFF"), glow)
 
-    radius = max(3.0, unit * 0.14)
+    radius = max(2.4, unit * 0.13)
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
 
@@ -258,8 +258,8 @@ def _paint_keycap(
         halo_color = QColor(active_bg)
         halo_color.setAlpha(int(120 * glow))
         halo_path = QPainterPath()
-        halo_path.addRoundedRect(rect.adjusted(-1.2, -1.2, 1.2, 1.2), radius + 1.0, radius + 1.0)
-        painter.setPen(QPen(halo_color, 2.0))
+        halo_path.addRoundedRect(rect.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 0.8, radius + 0.8)
+        painter.setPen(QPen(halo_color, 1.8))
         painter.drawPath(halo_path)
 
     grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
@@ -267,18 +267,22 @@ def _paint_keycap(
     grad.setColorAt(1.0, bg.darker(110))
     painter.fillPath(path, grad)
 
-    painter.setPen(QPen(border, 1.45 if glow > 0.3 else 0.95))
+    painter.setPen(QPen(border, 1.35 if glow > 0.3 else 0.9))
     painter.drawPath(path)
 
     # ラベル文字サイズをキー幅・文字数に合わせて自動調整
-    base_pt = max(6.0, min(10.5, unit * 0.34))
-    if len(keycap.label) >= 4:
-        base_pt *= 0.72
-    elif len(keycap.label) >= 3:
+    base_pt = max(5.2, min(9.5, unit * 0.33))
+    lbl_len = len(keycap.label)
+    if keycap.w_u <= 1.05:
+        if lbl_len >= 3:
+            base_pt *= 0.68
+        elif lbl_len == 2:
+            base_pt *= 0.80
+    elif lbl_len >= 4:
         base_pt *= 0.80
-    elif len(keycap.label) == 2:
-        base_pt *= 0.88
-    font = QFont(font_family, max(6, int(round(base_pt))), QFont.Weight.Bold)
+    font = QFont(font_family)
+    font.setPointSizeF(max(4.8, base_pt))
+    font.setWeight(QFont.Weight.Bold)
     painter.setFont(font)
     painter.setPen(fg)
     painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, keycap.label)
