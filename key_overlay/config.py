@@ -25,6 +25,7 @@ BIG_SCREEN_LOG_WIDTH = 420
 BIG_SCREEN_LOG_WIDTH_MIN = 300
 BIG_SCREEN_LOG_WIDTH_MAX = 640
 BIG_SCREEN_LOG_LAYOUTS = ("vertical", "horizontal", "both")
+DEFAULT_BIG_SCREEN_LOG_LAYOUT = "both"
 BIG_SCREEN_PANEL_IDS = ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log")
 
 
@@ -81,7 +82,7 @@ class OverlayConfig:
     # 大画面モード（モニターサイズ化＋右側縦ログ／下部中央横ログ＋下部デバイス入力可視化）
     big_screen_mode: bool = False
     big_screen_log_width: int = BIG_SCREEN_LOG_WIDTH
-    big_screen_log_layout: str = "vertical"  # "vertical" (右・縦読み) | "horizontal" (下部中央・横読み) | "both" (縦＋横両方)
+    big_screen_log_layout: str = DEFAULT_BIG_SCREEN_LOG_LAYOUT  # "vertical" | "horizontal" | "both"
     big_screen_show_keyboard: bool = True
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
@@ -163,7 +164,7 @@ class OverlayConfig:
             min(BIG_SCREEN_LOG_WIDTH_MAX, int(self.big_screen_log_width)),
         )
         if self.big_screen_log_layout not in BIG_SCREEN_LOG_LAYOUTS:
-            self.big_screen_log_layout = "vertical"
+            self.big_screen_log_layout = DEFAULT_BIG_SCREEN_LOG_LAYOUT
         self.big_screen_show_keyboard = bool(self.big_screen_show_keyboard)
         self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
         self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)

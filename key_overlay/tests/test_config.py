@@ -194,7 +194,7 @@ class TestConfigAndUtils(unittest.TestCase):
             narrow = OverlayConfig(big_screen_log_width=50, big_screen_log_layout="invalid")
             narrow.clamp()
             self.assertEqual(narrow.big_screen_log_width, 300)
-            self.assertEqual(narrow.big_screen_log_layout, "vertical")
+            self.assertEqual(narrow.big_screen_log_layout, "both")
 
     def test_theme_config_save_load_and_clamp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

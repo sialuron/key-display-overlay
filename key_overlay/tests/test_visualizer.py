@@ -150,19 +150,19 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             )
             self.assertEqual(set(rects.keys()), {"keyboard", "mouse", "gamepad"})
             ordered = [rects["keyboard"], rects["mouse"], rects["gamepad"]]
-            # 左寄せ配置（左端マージン 10px）
-            self.assertEqual(ordered[0][0], 10)
+            # 左寄せ配置（左端マージン 8px・3 カードぴったり隣接）
+            self.assertEqual(ordered[0][0], 8)
             for x, y, w, h in ordered:
                 self.assertGreaterEqual(x, 0)
                 self.assertGreaterEqual(y, screen_h // 2)
                 self.assertLessEqual(x + w, log_x)
-                # 下端の HP/PP ステータス領域（約 9.5%）に被らないこと
-                self.assertLessEqual(y + h, int(screen_h * 0.91))
+                # 下端の HP/PP ステータス領域に被らないこと（下端 ≈ 88.35%）
+                self.assertLessEqual(y + h, int(screen_h * 0.90))
                 self.assertGreater(w, 50)
                 self.assertGreater(h, 70)
-            # 横方向に重なっていないこと
-            self.assertLess(ordered[0][0] + ordered[0][2], ordered[1][0])
-            self.assertLess(ordered[1][0] + ordered[1][2], ordered[2][0])
+            # 横方向にぴったり吸着して重なっていないこと
+            self.assertEqual(ordered[0][0] + ordered[0][2], ordered[1][0])
+            self.assertEqual(ordered[1][0] + ordered[1][2], ordered[2][0])
 
         # ロック時（include_hidden=False）は OFF のデバイスを完全に除外する
         self.assertEqual(
@@ -226,23 +226,23 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
     def test_big_screen_horizontal_log_rect_and_edit_panel(self) -> None:
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
             hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(screen_w, screen_h)
-            # 赤枠エリア（下部中央: x≈30.5%〜61.7%, y≈76.5%〜88.3%）に収まること
+            # 中央下部エリア（x≈30.5%〜61.4%, 下端≈88.35% 揃え）に収まること
             self.assertAlmostEqual(hx / screen_w, 0.305, delta=0.01)
-            self.assertAlmostEqual((hx + hw) / screen_w, 0.617, delta=0.015)
-            self.assertAlmostEqual(hy / screen_h, 0.765, delta=0.015)
-            self.assertLessEqual(hy + hh, int(screen_h * 0.90))
+            self.assertAlmostEqual((hx + hw) / screen_w, 0.614, delta=0.015)
+            self.assertAlmostEqual((hy + hh) / screen_h, 0.8835, delta=0.01)
             self.assertGreaterEqual(hh, 92)
 
-            # 左下入力ビジュアライザを横読みログの左端までに配置しても重ならないこと
+            # 左下入力ビジュアライザ（全3枚）と重ならず、下端が同じベースラインに揃うこと
             dock_rects = compute_visualizer_dock_rects(
                 hx - 4,
                 screen_h,
                 show_keyboard=True,
                 show_mouse=True,
-                show_gamepad=False,
+                show_gamepad=True,
             )
-            for dx, _dy, dw, _dh in dock_rects.values():
+            for dx, dy, dw, dh in dock_rects.values():
                 self.assertLessEqual(dx + dw, hx)
+                self.assertEqual(dy + dh, hy + hh)
 
             # 横読み編集中に右上に出るコンパクト編集パネルが横読みログと重ならないこと
             ex, ey, ew, eh = compute_big_screen_edit_panel_rect(screen_w, screen_h, 420)

@@ -315,6 +315,9 @@ def compute_big_screen_log_rect(
     return (safe_w - log_w, 0, log_w, safe_h)
 
 
+_BIG_SCREEN_BOTTOM_BASELINE_RATIO = 0.8835
+
+
 def compute_big_screen_horizontal_log_rect(
     screen_w: int,
     screen_h: int,
@@ -322,22 +325,21 @@ def compute_big_screen_horizontal_log_rect(
     """大画面モードの横読みログパネル矩形 `(x, y, w, h)` を計算する。
 
     PSO2:NGS の下部サブパレット直上・左下ビジュアライザと右側 DPS 表示の間の
-    中央下部エリア（x≈30.5%〜61.7%, y≈76.5%〜88.3%）に配置する。
+    中央下部エリア（x≈30.5%〜61.4%, 下端≈88.35% 揃え・高さ≈8.35%）に配置する。
     """
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
 
     x = int(round(safe_w * 0.305))
-    w = max(240, int(round(safe_w * 0.312)))
+    w = max(220, int(round(safe_w * 0.309)))
     if x + w > safe_w - 8:
         w = max(180, safe_w - 8 - x)
     if x + w > safe_w - 8:
         x = max(8, safe_w - 8 - w)
 
-    y = int(round(safe_h * 0.765))
-    h = max(92, min(200, int(round(safe_h * 0.118))))
-    if y + h > safe_h - 8:
-        y = max(8, safe_h - 8 - h)
+    bottom_y = min(safe_h - 8, int(round(safe_h * _BIG_SCREEN_BOTTOM_BASELINE_RATIO)))
+    h = max(92, min(185, int(round(safe_h * 0.0835))))
+    y = max(8, bottom_y - h)
 
     return (x, y, w, h)
 
@@ -364,13 +366,13 @@ def compute_visualizer_dock_rects(
 ) -> dict[str, tuple[int, int, int, int]]:
     """画面左下（PSO2:NGS HP/PP バー直上）の入力ビジュアライザ各カード矩形を計算する。
 
-    `include_hidden=True`（ロック解除中）は OFF にしたデバイスもグレーアウト枠として並べる。
-    ロック前後や一部デバイス OFF 時に残ったパネルが突然拡大・移動して重ならないよう、
-    常に全 3 デバイス基準のサイズ・スロット位置を計算してから非表示分のみ除外する。
+    キーボード・マウス・ゲームパッドを隙間なく横並び（下端≈88.35% で横ログと下端揃え、
+    高さ≈10.6%）に初期配置し、ロック前後や一部デバイス OFF 時もサイズ・位置が変わらないよう
+    常に全 3 デバイス基準で算出してから非表示分のみ除外する。
     """
     all_devices: tuple[tuple[str, float, bool], ...] = (
-        ("keyboard", 2.62, show_keyboard),
-        ("mouse", 0.68, show_mouse),
+        ("keyboard", 2.65, show_keyboard),
+        ("mouse", 0.70, show_mouse),
         ("gamepad", 1.42, show_gamepad),
     )
     if area_w < 160 or area_h < 120:
@@ -378,24 +380,23 @@ def compute_visualizer_dock_rects(
     if not include_hidden and not any(vis for _, _, vis in all_devices):
         return {}
 
-    margin_left = 10
-    margin_right = 12
-    # 左下のプレイヤー HP/PP ステータス HUD（画面下端から約 9.5%）を避けて直上に配置
-    margin_bottom = max(48, int(round(area_h * 0.098)))
-    gap = 10
+    margin_left = 8
+    margin_right = 8
+    gap = 0
     avail_w = max(120, area_w - margin_left - margin_right)
-    # 70%（5行）キーボードに合わせて縦幅をコンパクトにしつつキー視認性を確保
-    base_h = max(106, min(168, int(round(area_h * 0.148))))
+    bottom_y = min(area_h - 8, int(round(area_h * _BIG_SCREEN_BOTTOM_BASELINE_RATIO)))
+    # 75%（6行）キーボード＋マウス＋ゲームパッドの標準高さ（画面高の約 10.6%）
+    base_h = max(76, min(240, int(round(area_h * 0.106))))
 
     # 常に 3 デバイス合計のアスペクト比で高さを算出することでロック前後のサイズ変動を防止
     total_aspect = sum(ratio for _, ratio, _ in all_devices)
     total_gaps = gap * (len(all_devices) - 1)
     max_h_for_width = int((avail_w - total_gaps) / max(0.1, total_aspect))
-    max_h_for_height = max(72, area_h - margin_bottom - 16)
+    max_h_for_height = max(72, bottom_y - 8)
     card_h = max(72, min(base_h, max_h_for_width, max_h_for_height))
 
     start_x = margin_left
-    top_y = max(8, area_h - margin_bottom - card_h)
+    top_y = max(8, bottom_y - card_h)
 
     rects: dict[str, tuple[int, int, int, int]] = {}
     cursor_x = start_x
