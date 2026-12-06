@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 
@@ -24,6 +25,7 @@ BIG_SCREEN_LOG_WIDTH = 420
 BIG_SCREEN_LOG_WIDTH_MIN = 300
 BIG_SCREEN_LOG_WIDTH_MAX = 640
 BIG_SCREEN_LOG_LAYOUTS = ("vertical", "horizontal", "both")
+BIG_SCREEN_PANEL_IDS = ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log")
 
 
 def compute_row_height_for_font(font_size: int) -> int:
@@ -83,6 +85,7 @@ class OverlayConfig:
     big_screen_show_keyboard: bool = True
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
+    big_screen_panel_positions: dict[str, list[float]] = field(default_factory=dict)
 
     # プリセット（特定キー → アクションキーワードをログ右端に表示）
     active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
@@ -163,6 +166,25 @@ class OverlayConfig:
         self.big_screen_show_keyboard = bool(self.big_screen_show_keyboard)
         self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
         self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)
+        cleaned_positions: dict[str, list[float]] = {}
+        if isinstance(self.big_screen_panel_positions, dict):
+            for panel_id, coords in self.big_screen_panel_positions.items():
+                if panel_id not in BIG_SCREEN_PANEL_IDS:
+                    continue
+                if not isinstance(coords, (list, tuple)) or len(coords) != 2:
+                    continue
+                try:
+                    nx = float(coords[0])
+                    ny = float(coords[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(nx) and math.isfinite(ny)):
+                    continue
+                cleaned_positions[panel_id] = [
+                    round(max(0.0, min(1.0, nx)), 6),
+                    round(max(0.0, min(1.0, ny)), 6),
+                ]
+        self.big_screen_panel_positions = cleaned_positions
 
     def sync_metrics_to_layout(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""

@@ -159,9 +159,25 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertFalse(loaded.big_screen_show_mouse)
             self.assertTrue(loaded.big_screen_show_gamepad)
 
-            both_cfg = OverlayConfig(big_screen_log_layout="both")
+            both_cfg = OverlayConfig(
+                big_screen_log_layout="both",
+                big_screen_panel_positions={
+                    "keyboard": [0.12, 0.75],
+                    "horizontal_log": [1.5, -0.2],  # [1.0, 0.0] にクランプ
+                    "unknown_panel": [0.5, 0.5],  # 不正キーは除外
+                    "mouse": [float("nan"), 0.5],  # NaN は除外
+                },
+            )
             both_cfg.save(cfg_path)
-            self.assertEqual(OverlayConfig.load(cfg_path).big_screen_log_layout, "both")
+            reloaded_both = OverlayConfig.load(cfg_path)
+            self.assertEqual(reloaded_both.big_screen_log_layout, "both")
+            self.assertEqual(
+                reloaded_both.big_screen_panel_positions,
+                {
+                    "keyboard": [0.12, 0.75],
+                    "horizontal_log": [1.0, 0.0],
+                },
+            )
 
             narrow = OverlayConfig(big_screen_log_width=50, big_screen_log_layout="invalid")
             narrow.clamp()

@@ -387,3 +387,185 @@ def compute_visualizer_dock_rects(
         cursor_x += w + gap
 
     return rects
+
+
+@dataclass(frozen=True)
+class SnapGuide:
+    """ドラッグ中のマグネット吸着ガイド線（垂直 'v' または水平 'h'）。"""
+
+    orientation: str  # "v" | "h"
+    pos: int
+    start: int
+    end: int
+
+
+def snap_panel_rect(
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    *,
+    screen_w: int,
+    screen_h: int,
+    other_rects: dict[str, tuple[int, int, int, int]],
+    snap_threshold: int = 14,
+    edge_margin: int = 8,
+) -> tuple[int, int, list[SnapGuide]]:
+    """ドラッグ中のパネル矩形を他パネルの辺や画面端にマグネット吸着させる。
+
+    パネル同士は辺がぴったり吸い付く（隙間 0）ほか、左端／右端／上端／下端／中央揃えにも吸着する。
+    """
+    safe_sw = max(1, int(screen_w))
+    safe_sh = max(1, int(screen_h))
+    max_x = max(0, safe_sw - w)
+    max_y = max(0, safe_sh - h)
+
+    raw_x = max(0, min(max_x, int(round(x))))
+    raw_y = max(0, min(max_y, int(round(y))))
+    thresh = max(0, int(snap_threshold))
+
+    # --- X 軸吸着候補: (距離, 吸着後x, ガイド線x, ガイドy開始, ガイドy終了) ---
+    best_x: tuple[int, int, int, int, int] | None = None
+
+    def _consider_x(cand_x: int, guide_x: int, gy0: int, gy1: int) -> None:
+        nonlocal best_x
+        if cand_x < 0 or cand_x > max_x:
+            return
+        dist = abs(raw_x - cand_x)
+        if dist <= thresh and (best_x is None or dist < best_x[0]):
+            best_x = (dist, cand_x, guide_x, gy0, gy1)
+
+    # 1. 他パネルとの X 吸着（辺の吸い付き・端揃え・中央揃え）
+    for ox, oy, ow, oh in other_rects.values():
+        gy0 = min(raw_y, oy)
+        gy1 = max(raw_y + h, oy + oh)
+        # 左辺 ↔ 他パネル右辺（ぴったり吸い付き）
+        _consider_x(ox + ow, ox + ow, gy0, gy1)
+        # 右辺 ↔ 他パネル左辺（ぴったり吸い付き）
+        _consider_x(ox - w, ox, gy0, gy1)
+        # 左辺揃え / 右辺揃え / 中央揃え
+        _consider_x(ox, ox, gy0, gy1)
+        _consider_x(ox + ow - w, ox + ow, gy0, gy1)
+        _consider_x(ox + (ow - w) // 2, ox + ow // 2, gy0, gy1)
+
+    # 2. 画面端・画面中央への X 吸着
+    _consider_x(0, 0, 0, safe_sh)
+    _consider_x(edge_margin, edge_margin, 0, safe_sh)
+    _consider_x(max_x, safe_sw, 0, safe_sh)
+    _consider_x(max_x - edge_margin, safe_sw - edge_margin, 0, safe_sh)
+    _consider_x((safe_sw - w) // 2, safe_sw // 2, 0, safe_sh)
+
+    snapped_x = best_x[1] if best_x is not None else raw_x
+
+    # --- Y 軸吸着候補: (距離, 吸着後y, ガイド線y, ガイドx開始, ガイドx終了) ---
+    best_y: tuple[int, int, int, int, int] | None = None
+
+    def _consider_y(cand_y: int, guide_y: int, gx0: int, gx1: int) -> None:
+        nonlocal best_y
+        if cand_y < 0 or cand_y > max_y:
+            return
+        dist = abs(raw_y - cand_y)
+        if dist <= thresh and (best_y is None or dist < best_y[0]):
+            best_y = (dist, cand_y, guide_y, gx0, gx1)
+
+    # 1. 他パネルとの Y 吸着（上下辺の吸い付き・端揃え・中央揃え）
+    for ox, oy, ow, oh in other_rects.values():
+        gx0 = min(snapped_x, ox)
+        gx1 = max(snapped_x + w, ox + ow)
+        # 上辺 ↔ 他パネル下辺（ぴったり吸い付き）
+        _consider_y(oy + oh, oy + oh, gx0, gx1)
+        # 下辺 ↔ 他パネル上辺（ぴったり吸い付き）
+        _consider_y(oy - h, oy, gx0, gx1)
+        # 上辺揃え / 下辺揃え / 中央揃え
+        _consider_y(oy, oy, gx0, gx1)
+        _consider_y(oy + oh - h, oy + oh, gx0, gx1)
+        _consider_y(oy + (oh - h) // 2, oy + oh // 2, gx0, gx1)
+
+    # 2. 画面端・画面中央への Y 吸着
+    _consider_y(0, 0, 0, safe_sw)
+    _consider_y(edge_margin, edge_margin, 0, safe_sw)
+    _consider_y(max_y, safe_sh, 0, safe_sw)
+    _consider_y(max_y - edge_margin, safe_sh - edge_margin, 0, safe_sw)
+    _consider_y((safe_sh - h) // 2, safe_sh // 2, 0, safe_sw)
+
+    snapped_y = best_y[1] if best_y is not None else raw_y
+
+    guides: list[SnapGuide] = []
+    if best_x is not None:
+        guides.append(SnapGuide("v", best_x[2], best_x[3], best_x[4]))
+    if best_y is not None:
+        guides.append(SnapGuide("h", best_y[2], best_y[3], best_y[4]))
+    return (snapped_x, snapped_y, guides)
+
+
+def resolve_big_screen_panel_rects(
+    screen_w: int,
+    screen_h: int,
+    *,
+    preferred_log_width: int,
+    log_layout: str,
+    show_keyboard: bool,
+    show_mouse: bool,
+    show_gamepad: bool,
+    edit_mode: bool,
+    custom_positions: dict[str, list[float]] | None = None,
+) -> dict[str, tuple[int, int, int, int]]:
+    """大画面モードで表示する全パネルの最終矩形（既定位置＋ドラッグ配置上書き）を計算する。"""
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+    layout = log_layout if log_layout in ("vertical", "horizontal", "both") else "vertical"
+
+    rects: dict[str, tuple[int, int, int, int]] = {}
+    vert_rect: tuple[int, int, int, int] | None = None
+    horiz_rect: tuple[int, int, int, int] | None = None
+
+    if layout in ("vertical", "both"):
+        vert_rect = compute_big_screen_log_rect(safe_w, safe_h, preferred_log_width)
+        rects["vertical_log"] = vert_rect
+
+    if layout in ("horizontal", "both"):
+        hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(safe_w, safe_h)
+        if vert_rect is not None:
+            max_right = vert_rect[0] - 6
+            if hx + hw > max_right:
+                hw = max(160, max_right - hx)
+        if hw >= 160:
+            horiz_rect = (hx, hy, hw, hh)
+            rects["horizontal_log"] = horiz_rect
+
+    # 入力ビジュアライザ各カードの既定サイズ・位置
+    viz_right_limit = safe_w
+    if vert_rect is not None:
+        viz_right_limit = min(viz_right_limit, vert_rect[0])
+    if horiz_rect is not None:
+        viz_right_limit = min(viz_right_limit, max(160, horiz_rect[0] - 4))
+
+    if viz_right_limit > 160:
+        dock_rects = compute_visualizer_dock_rects(
+            viz_right_limit,
+            safe_h,
+            show_keyboard=show_keyboard,
+            show_mouse=show_mouse,
+            show_gamepad=show_gamepad,
+            include_hidden=edit_mode,
+        )
+        rects.update(dock_rects)
+
+    # ユーザーがドラッグ移動したカスタム位置（正規化座標 0.0〜1.0）を安全にクランプ適用
+    if custom_positions:
+        for panel_id, (dx, dy, dw, dh) in list(rects.items()):
+            pos = custom_positions.get(panel_id)
+            if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+                continue
+            try:
+                nx = float(pos[0])
+                ny = float(pos[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                continue
+            cx = max(0, min(max(0, safe_w - dw), int(round(nx * safe_w))))
+            cy = max(0, min(max(0, safe_h - dh), int(round(ny * safe_h))))
+            rects[panel_id] = (cx, cy, dw, dh)
+
+    return rects

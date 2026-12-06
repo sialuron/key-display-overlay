@@ -50,9 +50,12 @@ from ..presets import ActionPreset, PresetManager
 from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import (
     InputVisualizerState,
+    SnapGuide,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
+    resolve_big_screen_panel_rects,
+    snap_panel_rect,
 )
 from ..win32_window import (
     apply_floating_button_style,
@@ -388,6 +391,13 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
+        self._log_layout_reset_rect = QRect()
+        self._big_panel_rects: dict[str, tuple[int, int, int, int]] = {}
+        self._dragging_panel_id: str | None = None
+        self._panel_drag_offset = QPoint()
+        self._panel_drag_size = (0, 0)
+        self._hovered_panel_id: str | None = None
+        self._active_snap_guides: list[SnapGuide] = []
         self._viz_toggle_rects: dict[str, QRect] = {}
         self._big_dev_actions: dict[str, QAction] = {}
         self._big_log_layout_actions: dict[str, QAction] = {}
@@ -615,6 +625,8 @@ class KeyOverlayWindow(QWidget):
             return
         self._dragging = False
         self._resizing = False
+        self._dragging_panel_id = None
+        self._active_snap_guides = []
         self._applying_big_screen = True
         try:
             if enabled:
@@ -674,6 +686,15 @@ class KeyOverlayWindow(QWidget):
         act = self._big_log_layout_actions.get(normalized)
         if act is not None and not act.isChecked():
             act.setChecked(True)
+        self._save_config_safely()
+        self.update()
+
+    def _reset_big_screen_panel_positions(self) -> None:
+        self._dragging_panel_id = None
+        self._active_snap_guides = []
+        if not self.config.big_screen_panel_positions:
+            return
+        self.config.big_screen_panel_positions.clear()
         self._save_config_safely()
         self.update()
 
@@ -762,6 +783,10 @@ class KeyOverlayWindow(QWidget):
             self._big_log_layout_group.addAction(act_layout)
             big_layout_menu.addAction(act_layout)
             self._big_log_layout_actions[layout_id] = act_layout
+        big_layout_menu.addSeparator()
+        act_reset_panels = QAction("パネル配置を初期位置に戻す", self)
+        act_reset_panels.triggered.connect(self._reset_big_screen_panel_positions)
+        big_layout_menu.addAction(act_reset_panels)
 
         act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
         act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
@@ -1018,6 +1043,9 @@ class KeyOverlayWindow(QWidget):
         self._apply_click_through_style()
         if self._click_through:
             self._hovered_btn = None
+            self._hovered_panel_id = None
+            self._dragging_panel_id = None
+            self._active_snap_guides = []
             self.unsetCursor()
             self._save_geometry_and_config()
         else:
@@ -1265,12 +1293,24 @@ class KeyOverlayWindow(QWidget):
             if self._log_layout_both_rect.contains(pos):
                 self._set_big_screen_log_layout("both")
                 return
+            if self._log_layout_reset_rect.contains(pos):
+                self._reset_big_screen_panel_positions()
+                return
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
                     return
             if self.config.big_screen_mode:
-                # 大画面モード中はモニター固定表示のためドラッグ移動・リサイズを行わない
+                # 大画面モード編集中は各パネルをドラッグ＆ドロップで移動（パネル同士でマグネット吸着）
+                hit_panel = self._hit_test_big_screen_panel(pos)
+                if hit_panel is not None:
+                    px, py, pw, ph = self._big_panel_rects[hit_panel]
+                    self._dragging_panel_id = hit_panel
+                    self._panel_drag_offset = pos - QPoint(px, py)
+                    self._panel_drag_size = (pw, ph)
+                    self._active_snap_guides = []
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.update()
                 return
             if (
                 pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
@@ -1283,10 +1323,59 @@ class KeyOverlayWindow(QWidget):
                 self._dragging = True
                 self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
+    def _hit_test_big_screen_panel(self, pos: QPoint) -> str | None:
+        """大画面モードで指定座標に含まれるドラッグ対象パネル ID を前面優先で返す。"""
+        for pid in ("keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+            rect_tuple = self._big_panel_rects.get(pid)
+            if rect_tuple is None:
+                continue
+            rx, ry, rw, rh = rect_tuple
+            if QRect(rx, ry, rw, rh).contains(pos):
+                return pid
+        return None
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._click_through:
             return
         global_pos = event.globalPosition().toPoint()
+        pos = event.position().toPoint()
+
+        if self._dragging_panel_id is not None:
+            pw, ph = self._panel_drag_size
+            raw_x = pos.x() - self._panel_drag_offset.x()
+            raw_y = pos.y() - self._panel_drag_offset.y()
+            other_rects = {
+                k: v for k, v in self._big_panel_rects.items() if k != self._dragging_panel_id
+            }
+            if (
+                self.config.big_screen_mode
+                and self.config.big_screen_log_layout == "horizontal"
+            ):
+                other_rects["_edit_panel"] = compute_big_screen_edit_panel_rect(
+                    self.width(),
+                    self.height(),
+                    self.config.big_screen_log_width,
+                )
+            sx, sy, guides = snap_panel_rect(
+                raw_x,
+                raw_y,
+                pw,
+                ph,
+                screen_w=self.width(),
+                screen_h=self.height(),
+                other_rects=other_rects,
+            )
+            sw = max(1, self.width())
+            sh = max(1, self.height())
+            self.config.big_screen_panel_positions[self._dragging_panel_id] = [
+                round(sx / sw, 6),
+                round(sy / sh, 6),
+            ]
+            self._big_panel_rects[self._dragging_panel_id] = (sx, sy, pw, ph)
+            self._active_snap_guides = guides
+            self.update()
+            return
+
         if self._resizing:
             delta = global_pos - self._resize_start_pos
             new_w = max(260, self._resize_start_size[0] + delta.x())
@@ -1297,8 +1386,8 @@ class KeyOverlayWindow(QWidget):
             self.move(global_pos - self._drag_offset)
             return
 
-        pos = event.position().toPoint()
         hovered: str | None = None
+        hovered_panel: str | None = None
         if self._font_minus_rect.contains(pos):
             hovered = "minus"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1326,6 +1415,9 @@ class KeyOverlayWindow(QWidget):
         elif self._log_layout_both_rect.contains(pos):
             hovered = "layout_both"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._log_layout_reset_rect.contains(pos) and bool(self.config.big_screen_panel_positions):
+            hovered = "layout_reset"
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             for dev_key, btn_rect in self._viz_toggle_rects.items():
                 if btn_rect.contains(pos):
@@ -1334,7 +1426,11 @@ class KeyOverlayWindow(QWidget):
                     break
             if hovered is None:
                 if self.config.big_screen_mode:
-                    self.setCursor(Qt.CursorShape.ArrowCursor)
+                    hovered_panel = self._hit_test_big_screen_panel(pos)
+                    if hovered_panel is not None:
+                        self.setCursor(Qt.CursorShape.OpenHandCursor)
+                    else:
+                        self.setCursor(Qt.CursorShape.ArrowCursor)
                 elif (
                     pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
                     and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
@@ -1343,19 +1439,39 @@ class KeyOverlayWindow(QWidget):
                 else:
                     self.setCursor(Qt.CursorShape.OpenHandCursor)
 
-        if hovered != self._hovered_btn:
+        if hovered != self._hovered_btn or hovered_panel != self._hovered_panel_id:
             self._hovered_btn = hovered
+            self._hovered_panel_id = hovered_panel
             self.update()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
+        changed = False
         if self._hovered_btn is not None:
             self._hovered_btn = None
+            changed = True
+        if self._hovered_panel_id is not None and self._dragging_panel_id is None:
+            self._hovered_panel_id = None
+            changed = True
+        if changed:
             self.update()
-        if not self._dragging and not self._resizing:
+        if not self._dragging and not self._resizing and self._dragging_panel_id is None:
             self.unsetCursor()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._dragging_panel_id is not None:
+            self._dragging_panel_id = None
+            self._active_snap_guides = []
+            self._save_config_safely()
+            pos = event.position().toPoint()
+            hovered_panel = self._hit_test_big_screen_panel(pos)
+            self._hovered_panel_id = hovered_panel
+            if hovered_panel is not None:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.update()
+            return
         if self._dragging or self._resizing:
             self._dragging = False
             self._resizing = False
@@ -1374,6 +1490,29 @@ class KeyOverlayWindow(QWidget):
             self.config.big_screen_mode and self.config.big_screen_log_layout == "horizontal"
         )
         btn_reserve = _FLOATING_BAR_WIDTH + _LOCK_BTN_GAP
+        floating_bar_rect = QRect(
+            full_rect.width() - _FLOATING_BAR_WIDTH - 8,
+            8,
+            _FLOATING_BAR_WIDTH,
+            _LOCK_BTN_HEIGHT,
+        )
+
+        panel_rects: dict[str, tuple[int, int, int, int]] = {}
+        if self.config.big_screen_mode:
+            panel_rects = resolve_big_screen_panel_rects(
+                full_rect.width(),
+                full_rect.height(),
+                preferred_log_width=self.config.big_screen_log_width,
+                log_layout=self.config.big_screen_log_layout,
+                show_keyboard=self.config.big_screen_show_keyboard,
+                show_mouse=self.config.big_screen_show_mouse,
+                show_gamepad=self.config.big_screen_show_gamepad,
+                edit_mode=(not self._click_through),
+                custom_positions=self.config.big_screen_panel_positions,
+            )
+            self._big_panel_rects = dict(panel_rects)
+        else:
+            self._big_panel_rects = {}
 
         if is_big_horizontal:
             # --- 大画面モード・横読みログ: 編集中のみ右上にコンパクト編集パネルを表示 ---
@@ -1408,7 +1547,7 @@ class KeyOverlayWindow(QWidget):
                 painter.fillPath(banner_path, banner_bg)
                 painter.setFont(self._font_banner)
                 painter.setPen(QColor(theme.text_on_accent))
-                banner_text = "大画面調整中（横ログ）" if banner_w >= 145 else "横ログ中"
+                banner_text = "大画面調整中（ドラッグ配置可）" if banner_w >= 165 else "横ログ中"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
                 top_y += _LOCK_BTN_HEIGHT + 6
 
@@ -1427,34 +1566,27 @@ class KeyOverlayWindow(QWidget):
                 self._log_layout_vertical_rect.translate(offset)
                 self._log_layout_horizontal_rect.translate(offset)
                 self._log_layout_both_rect.translate(offset)
+                self._log_layout_reset_rect.translate(offset)
                 painter.restore()
             else:
                 self._clear_edit_toolbar_rects()
 
-            # 下部中央（赤枠位置）の横読みログパネルを描画
-            hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(
-                full_rect.width(),
-                full_rect.height(),
-            )
-            horiz_rect = QRect(hx, hy, hw, hh)
-            self._paint_horizontal_log_panel(painter, horiz_rect, now)
-
-            # 左下の入力ビジュアライザは横読みログ左端の手前までに収めて重なりを防ぐ
-            viz_right_limit = max(160, horiz_rect.left() - 4)
+            # 下部中央（またはドラッグ後のカスタム位置）の横読みログパネルを描画
+            if "horizontal_log" in panel_rects:
+                hx, hy, hw, hh = panel_rects["horizontal_log"]
+                self._paint_horizontal_log_panel(painter, QRect(hx, hy, hw, hh), now)
         else:
-            if self.config.big_screen_mode:
-                lx, ly, lw, lh = compute_big_screen_log_rect(
-                    full_rect.width(),
-                    full_rect.height(),
-                    self.config.big_screen_log_width,
-                )
+            if self.config.big_screen_mode and "vertical_log" in panel_rects:
+                lx, ly, lw, lh = panel_rects["vertical_log"]
                 log_rect = QRect(lx, ly, lw, lh)
             else:
                 log_rect = full_rect
 
             local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
+            overlaps_floating = (not self.config.big_screen_mode) or log_rect.intersects(floating_bar_rect)
+            effective_btn_reserve = btn_reserve if overlaps_floating else 0
 
-            # --- 右側固定ログパネル（通常モード時はウィンドウ全体）を描画 ---
+            # --- 縦ログパネル（通常モード時はウィンドウ全体）を描画 ---
             painter.save()
             painter.translate(log_rect.topLeft())
 
@@ -1471,11 +1603,13 @@ class KeyOverlayWindow(QWidget):
             # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
             top_y = 8
             if not self._click_through:
-                pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
+                is_drag_vert = self._dragging_panel_id == "vertical_log"
+                pen_style = Qt.PenStyle.SolidLine if is_drag_vert else Qt.PenStyle.DashLine
+                pen = QPen(QColor(theme.accent), 2.4 if is_drag_vert else 2.0, pen_style)
                 painter.setPen(pen)
                 painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
-                banner_w = max(80, local_rect.width() - 16 - btn_reserve)
+                banner_w = max(80, local_rect.width() - 16 - effective_btn_reserve)
                 banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
                 banner_path = QPainterPath()
                 banner_path.addRoundedRect(banner_rect, 6, 6)
@@ -1486,9 +1620,9 @@ class KeyOverlayWindow(QWidget):
                 painter.setPen(QColor(theme.text_on_accent))
                 if self.config.big_screen_mode:
                     if self.config.big_screen_log_layout == "both":
-                        banner_text = "大画面調整中（縦＋横）" if banner_w >= 145 else "縦＋横中"
+                        banner_text = "大画面調整中（縦＋横・ドラッグ可）" if banner_w >= 175 else "縦＋横中"
                     else:
-                        banner_text = "大画面調整中（縦ログ）" if banner_w >= 145 else "大画面中"
+                        banner_text = "大画面調整中（ドラッグ配置可）" if banner_w >= 165 else "大画面中"
                 else:
                     banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
@@ -1503,13 +1637,14 @@ class KeyOverlayWindow(QWidget):
                 # カラーテーマ選択ツールバー（配置調整中のみ表示）
                 top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
 
-                # 大画面モード編集中のみログ配置（縦／横／両方）切替バーを表示
+                # 大画面モード編集中のみログ配置（縦／横／両方／リセット）切替バーを表示
                 if self.config.big_screen_mode:
                     top_y = self._paint_log_layout_toolbar(painter, top_y, local_rect.width())
                 else:
                     self._log_layout_vertical_rect = QRect()
                     self._log_layout_horizontal_rect = QRect()
                     self._log_layout_both_rect = QRect()
+                    self._log_layout_reset_rect = QRect()
 
                 # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
                 if log_rect.x() != 0 or log_rect.y() != 0:
@@ -1523,6 +1658,7 @@ class KeyOverlayWindow(QWidget):
                     self._log_layout_vertical_rect.translate(offset)
                     self._log_layout_horizontal_rect.translate(offset)
                     self._log_layout_both_rect.translate(offset)
+                    self._log_layout_reset_rect.translate(offset)
 
                 # 右下リサイズハンドル（通常モードのみ）
                 if not self.config.big_screen_mode:
@@ -1533,9 +1669,9 @@ class KeyOverlayWindow(QWidget):
             else:
                 self._clear_edit_toolbar_rects()
 
-            # 現在押下中バー（ロック中は右上のフローティングボタンと横並びにする）
+            # 現在押下中バー（ロック中でフローティングボタンと重なる位置なら右余白を確保）
             if self.config.show_current_pressed_bar:
-                reserve_right = btn_reserve if self._click_through else 0
+                reserve_right = effective_btn_reserve if self._click_through else 0
                 top_y = self._paint_current_pressed_bar(
                     painter,
                     top_y,
@@ -1543,7 +1679,7 @@ class KeyOverlayWindow(QWidget):
                     reserve_right=reserve_right,
                     now=now,
                 )
-            elif self._click_through:
+            elif self._click_through and overlaps_floating:
                 # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
                 top_y += _LOCK_BTN_HEIGHT + 6
 
@@ -1651,25 +1787,20 @@ class KeyOverlayWindow(QWidget):
                 self._paint_session_footer(painter, local_rect, now)
 
             painter.restore()
-            viz_right_limit = log_rect.left()
 
-            # 「両方表示」モード時は右側縦ログに加えて下部中央（赤枠位置）の横読みログも同時描画
-            if self.config.big_screen_mode and self.config.big_screen_log_layout == "both":
-                hx, hy, hw, hh = compute_big_screen_horizontal_log_rect(
-                    full_rect.width(),
-                    full_rect.height(),
-                )
-                max_right = log_rect.left() - 6
-                if hx + hw > max_right:
-                    hw = max(160, max_right - hx)
-                if hw >= 160 and hx + hw <= log_rect.left():
-                    horiz_rect = QRect(hx, hy, hw, hh)
-                    self._paint_horizontal_log_panel(painter, horiz_rect, now)
-                    viz_right_limit = min(viz_right_limit, max(160, horiz_rect.left() - 4))
+            # 「両方表示」モード時は横読みログも同時描画
+            if (
+                self.config.big_screen_mode
+                and self.config.big_screen_log_layout == "both"
+                and "horizontal_log" in panel_rects
+            ):
+                hx, hy, hw, hh = panel_rects["horizontal_log"]
+                self._paint_horizontal_log_panel(painter, QRect(hx, hy, hw, hh), now)
 
-        # --- 大画面モード時: 画面左下のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
-        if self.config.big_screen_mode and viz_right_limit > 160:
-            viz_area = QRect(0, 0, viz_right_limit, full_rect.height())
+        # --- 大画面モード時: キーボード・マウス・ゲームパッド可視化カード群を描画 ---
+        if self.config.big_screen_mode and any(
+            k in panel_rects for k in ("keyboard", "mouse", "gamepad")
+        ):
             hovered_viz_dev = (
                 self._hovered_btn[4:]
                 if self._hovered_btn and self._hovered_btn.startswith("viz_")
@@ -1677,7 +1808,7 @@ class KeyOverlayWindow(QWidget):
             )
             self._viz_toggle_rects = paint_input_visualizer_dock(
                 painter,
-                viz_area,
+                full_rect,
                 self.visualizer_state,
                 theme=theme,
                 show_keyboard=self.config.big_screen_show_keyboard,
@@ -1685,6 +1816,9 @@ class KeyOverlayWindow(QWidget):
                 show_gamepad=self.config.big_screen_show_gamepad,
                 edit_mode=(not self._click_through),
                 hovered_toggle_device=hovered_viz_dev,
+                hovered_device=self._hovered_panel_id,
+                dragging_device=self._dragging_panel_id,
+                panel_rects=panel_rects,
                 enable_animations=self.config.enable_animations,
                 opacity=self.config.opacity,
                 font_family=self.config.font_family,
@@ -1693,7 +1827,31 @@ class KeyOverlayWindow(QWidget):
         else:
             self._viz_toggle_rects = {}
 
+        # ドラッグ中のマグネット吸着ガイド線を最前面に描画
+        if not self._click_through and self._dragging_panel_id is not None and self._active_snap_guides:
+            self._paint_snap_guides(painter, self._active_snap_guides)
+
         painter.end()
+
+    def _paint_snap_guides(self, painter: QPainter, guides: list[SnapGuide]) -> None:
+        """ドラッグ中のパネル同士・画面端へのマグネット吸着ガイド線を描画する。"""
+        theme = self._theme
+        painter.save()
+        glow_col = QColor(theme.accent)
+        glow_col.setAlpha(90)
+        line_col = QColor(theme.accent_soft if not theme.is_light else theme.accent)
+        for guide in guides:
+            if guide.orientation == "v":
+                painter.setPen(QPen(glow_col, 4.0))
+                painter.drawLine(guide.pos, guide.start, guide.pos, guide.end)
+                painter.setPen(QPen(line_col, 1.4, Qt.PenStyle.DashLine))
+                painter.drawLine(guide.pos, guide.start, guide.pos, guide.end)
+            else:
+                painter.setPen(QPen(glow_col, 4.0))
+                painter.drawLine(guide.start, guide.pos, guide.end, guide.pos)
+                painter.setPen(QPen(line_col, 1.4, Qt.PenStyle.DashLine))
+                painter.drawLine(guide.start, guide.pos, guide.end, guide.pos)
+        painter.restore()
 
     def _clear_edit_toolbar_rects(self) -> None:
         self._font_minus_rect = QRect()
@@ -1705,7 +1863,9 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
+        self._log_layout_reset_rect = QRect()
         self._hovered_btn = None
+        self._hovered_panel_id = None
 
     def _paint_session_footer(self, painter: QPainter, rect: QRect, now: float) -> None:
         """画面下部に小さくツール起動時間（プレイ時間）と現在の基準 FPS/単位を描画する。"""
@@ -2017,7 +2177,7 @@ class KeyOverlayWindow(QWidget):
         return top_y + bar_h + 6
 
     def _paint_log_layout_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
-        """大画面モード編集中のみ表示するログ配置（縦／横／両方）切替バーを描画する。"""
+        """大画面モード編集中のみ表示するログ配置（縦／横／両方）＋配置リセットバーを描画する。"""
         theme = self._theme
         bar_h = 28
         bar_rect = QRectF(8, top_y, width - 16, bar_h)
@@ -2034,14 +2194,28 @@ class KeyOverlayWindow(QWidget):
         painter.setFont(label_font)
         painter.setPen(QColor(theme.text_secondary))
         x = 14
-        label_w = 50
+        label_w = 48
         painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "ログ配置")
         x += label_w + 4
 
-        avail_w = max(108, int(bar_rect.right()) - x - 4)
-        gap = 4
-        seg_w = max(34, (avail_w - gap * 2) // 3)
-        last_w = max(34, avail_w - gap * 2 - seg_w * 2)
+        # 右端に「リセット」ボタン（カスタム配置があるときのみ有効）
+        reset_w = 50
+        reset_x = int(bar_rect.right()) - reset_w - 4
+        self._log_layout_reset_rect = QRect(reset_x, btn_y, reset_w, btn_h)
+        has_custom = bool(self.config.big_screen_panel_positions)
+        self._draw_toolbar_button(
+            painter,
+            self._log_layout_reset_rect,
+            "リセット",
+            enabled=has_custom,
+            hovered=(self._hovered_btn == "layout_reset"),
+            accent="amber",
+        )
+
+        avail_w = max(96, reset_x - x - 6)
+        gap = 3
+        seg_w = max(30, (avail_w - gap * 2) // 3)
+        last_w = max(30, avail_w - gap * 2 - seg_w * 2)
 
         self._log_layout_vertical_rect = QRect(x, btn_y, seg_w, btn_h)
         self._log_layout_horizontal_rect = QRect(x + seg_w + gap, btn_y, seg_w, btn_h)
@@ -2082,7 +2256,7 @@ class KeyOverlayWindow(QWidget):
         panel_rect: QRect,
         now: float,
     ) -> None:
-        """大画面モードの横読みログパネル（下部中央・赤枠位置）を描画する。"""
+        """大画面モードの横読みログパネル（下部中央・赤枠位置またはカスタム配置）を描画する。"""
         theme = self._theme
         local_rect = QRect(0, 0, panel_rect.width(), panel_rect.height())
 
@@ -2100,7 +2274,9 @@ class KeyOverlayWindow(QWidget):
             painter.fillPath(bg_path, QColor(r, g, b, bg_alpha))
 
         if not self._click_through:
-            pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
+            is_drag_h = self._dragging_panel_id == "horizontal_log"
+            pen_style = Qt.PenStyle.SolidLine if is_drag_h else Qt.PenStyle.DashLine
+            pen = QPen(QColor(theme.accent), 2.4 if is_drag_h else 2.0, pen_style)
             painter.setPen(pen)
             painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 

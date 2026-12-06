@@ -14,6 +14,8 @@ from key_overlay.visualizer_state import (
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
     compute_visualizer_dock_rects,
+    resolve_big_screen_panel_rects,
+    snap_panel_rect,
 )
 
 
@@ -244,6 +246,89 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             # 両方表示モード時に右側縦ログと下部中央横ログが重ならないこと
             vx, _vy, _vw, _vh = compute_big_screen_log_rect(screen_w, screen_h, 420)
             self.assertLessEqual(hx + hw, vx)
+
+    def test_panel_magnetic_snapping_and_custom_resolution(self) -> None:
+        other = {
+            "keyboard": (100, 800, 460, 160),
+            "horizontal_log": (600, 820, 600, 128),
+        }
+
+        # 1. パネル右辺へのぴったり吸い付き＋上辺揃え（keyboard 右端 560, 上端 800 に最も近い位置へドラッグ）
+        sx, sy, guides = snap_panel_rect(
+            567,
+            801,
+            110,
+            160,
+            screen_w=1920,
+            screen_h=1080,
+            other_rects=other,
+            snap_threshold=14,
+        )
+        self.assertEqual((sx, sy), (560, 800))
+        self.assertEqual({g.orientation for g in guides}, {"v", "h"})
+
+        # 2. パネル上辺へのぴったり吸い付き（horizontal_log の真上に吸い付く）＋左端揃え
+        sx2, sy2, guides2 = snap_panel_rect(
+            605,
+            668,
+            150,
+            160,
+            screen_w=1920,
+            screen_h=1080,
+            other_rects=other,
+            snap_threshold=14,
+        )
+        self.assertEqual((sx2, sy2), (600, 660))
+        self.assertEqual(len(guides2), 2)
+
+        # 3. 吸着範囲外ではそのまま座標を維持し、画面外は安全クランプ
+        sx3, sy3, guides3 = snap_panel_rect(
+            300,
+            300,
+            100,
+            100,
+            screen_w=1920,
+            screen_h=1080,
+            other_rects=other,
+            snap_threshold=14,
+        )
+        self.assertEqual((sx3, sy3), (300, 300))
+        self.assertEqual(guides3, [])
+
+        sx4, sy4, _ = snap_panel_rect(
+            -50,
+            5000,
+            100,
+            100,
+            screen_w=1920,
+            screen_h=1080,
+            other_rects={},
+            snap_threshold=0,
+        )
+        self.assertEqual((sx4, sy4), (0, 980))
+
+        # 4. resolve_big_screen_panel_rects: カスタム正規化座標の上書きと安全クランプ
+        resolved = resolve_big_screen_panel_rects(
+            1920,
+            1080,
+            preferred_log_width=420,
+            log_layout="both",
+            show_keyboard=True,
+            show_mouse=True,
+            show_gamepad=False,
+            edit_mode=False,
+            custom_positions={
+                "mouse": [0.5, 0.25],
+                "vertical_log": [0.0, 0.0],
+                "horizontal_log": [0.95, 0.95],  # 画面内に収まるようクランプ
+            },
+        )
+        self.assertEqual(set(resolved.keys()), {"keyboard", "mouse", "vertical_log", "horizontal_log"})
+        self.assertEqual(resolved["mouse"][:2], (960, 270))
+        self.assertEqual(resolved["vertical_log"][:2], (0, 0))
+        hx, hy, hw, hh = resolved["horizontal_log"]
+        self.assertEqual(hx + hw, 1920)
+        self.assertEqual(hy + hh, 1080)
 
 
 if __name__ == "__main__":

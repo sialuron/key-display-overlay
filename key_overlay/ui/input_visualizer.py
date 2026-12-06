@@ -199,25 +199,37 @@ def paint_input_visualizer_dock(
     show_gamepad: bool = True,
     edit_mode: bool = False,
     hovered_toggle_device: str | None = None,
+    hovered_device: str | None = None,
+    dragging_device: str | None = None,
+    panel_rects: dict[str, tuple[int, int, int, int]] | None = None,
     enable_animations: bool = True,
     opacity: float = 0.92,
     font_family: str = "Segoe UI",
     now: float = 0.0,
 ) -> dict[str, QRect]:
-    """大画面モードの画面左下に入力ビジュアライザ群を描画する。
+    """大画面モードの入力ビジュアライザ群を描画する。
 
+    `panel_rects` が渡された場合はそのウィンドウ座標矩形をそのまま使用し（ドラッグ配置対応）、
+    未指定時は `area_rect` 内の既定左下位置を計算して描画する。
     `edit_mode=True`（ロック解除中）は 3 デバイスすべてを表示して右上に ON/OFF ボタンを配置し、
     OFF のデバイスはグレーアウト＋「非表示」表示にする。戻り値は各 ON/OFF ボタンのヒット矩形辞書。
     """
     active_theme = theme or get_theme(None)
-    raw_rects = compute_visualizer_dock_rects(
-        area_rect.width(),
-        area_rect.height(),
-        show_keyboard=show_keyboard,
-        show_mouse=show_mouse,
-        show_gamepad=show_gamepad,
-        include_hidden=edit_mode,
-    )
+    if panel_rects is not None:
+        raw_rects = {
+            k: v for k, v in panel_rects.items() if k in ("keyboard", "mouse", "gamepad")
+        }
+        origin_x, origin_y = 0, 0
+    else:
+        raw_rects = compute_visualizer_dock_rects(
+            area_rect.width(),
+            area_rect.height(),
+            show_keyboard=show_keyboard,
+            show_mouse=show_mouse,
+            show_gamepad=show_gamepad,
+            include_hidden=edit_mode,
+        )
+        origin_x, origin_y = area_rect.x(), area_rect.y()
     if not raw_rects:
         return {}
 
@@ -239,7 +251,7 @@ def paint_input_visualizer_dock(
 
     toggle_rects: dict[str, QRect] = {}
     for key, (rx, ry, rw, rh) in raw_rects.items():
-        qrect = QRect(area_rect.x() + rx, area_rect.y() + ry, rw, rh)
+        qrect = QRect(origin_x + rx, origin_y + ry, rw, rh)
         is_on = visibility_map.get(key, True)
 
         painter.save()
@@ -290,6 +302,18 @@ def paint_input_visualizer_dock(
                     theme=active_theme,
                     font_family=font_family,
                 )
+                painter.restore()
+
+            # ドラッグ中またはホバー中のカード枠をハイライトして移動可能であることを明示
+            if dragging_device == key or hovered_device == key:
+                painter.save()
+                painter.setOpacity(1.0)
+                hl_path = QPainterPath()
+                hl_path.addRoundedRect(QRectF(qrect).adjusted(1.0, 1.0, -1.0, -1.0), 10, 10)
+                pen_style = Qt.PenStyle.SolidLine if dragging_device == key else Qt.PenStyle.DashLine
+                pen_w = 2.2 if dragging_device == key else 1.5
+                painter.setPen(QPen(QColor(active_theme.accent), pen_w, pen_style))
+                painter.drawPath(hl_path)
                 painter.restore()
 
             painter.save()
