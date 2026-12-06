@@ -389,6 +389,48 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertEqual(resolved["keyboard"], (192, 540, 768, 270))
         self.assertEqual(resolved["mouse"][2:], BIG_SCREEN_PANEL_MIN_SIZES["mouse"])
 
+    def test_lock_toggle_preserves_panel_sizes_and_positions_when_devices_hidden(self) -> None:
+        """一部デバイスを OFF にしてロックしても表示中パネルのサイズ・位置が変わらないこと。"""
+        combos = (
+            (True, True, False),
+            (True, False, True),
+            (False, True, True),
+            (True, False, False),
+            (False, True, False),
+            (False, False, True),
+        )
+        for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440)):
+            for layout in ("vertical", "horizontal", "both"):
+                for show_kb, show_ms, show_gp in combos:
+                    unlocked = resolve_big_screen_panel_rects(
+                        screen_w,
+                        screen_h,
+                        preferred_log_width=420,
+                        log_layout=layout,
+                        show_keyboard=show_kb,
+                        show_mouse=show_ms,
+                        show_gamepad=show_gp,
+                        edit_mode=True,
+                        custom_positions={"mouse": [0.25, 0.78]},
+                    )
+                    locked = resolve_big_screen_panel_rects(
+                        screen_w,
+                        screen_h,
+                        preferred_log_width=420,
+                        log_layout=layout,
+                        show_keyboard=show_kb,
+                        show_mouse=show_ms,
+                        show_gamepad=show_gp,
+                        edit_mode=False,
+                        custom_positions={"mouse": [0.25, 0.78]},
+                    )
+                    for pid, lrect in locked.items():
+                        self.assertEqual(
+                            lrect,
+                            unlocked[pid],
+                            f"Mismatch on lock for {pid} ({screen_w}x{screen_h}, {layout}, {(show_kb, show_ms, show_gp)})",
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

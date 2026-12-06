@@ -347,18 +347,18 @@ def compute_visualizer_dock_rects(
 ) -> dict[str, tuple[int, int, int, int]]:
     """画面左下（PSO2:NGS HP/PP バー直上）の入力ビジュアライザ各カード矩形を計算する。
 
-    `include_hidden=True`（ロック解除中）は OFF にしたデバイスもグレーアウト枠として常に並べる。
+    `include_hidden=True`（ロック解除中）は OFF にしたデバイスもグレーアウト枠として並べる。
+    ロック前後や一部デバイス OFF 時に残ったパネルが突然拡大・移動して重ならないよう、
+    常に全 3 デバイス基準のサイズ・スロット位置を計算してから非表示分のみ除外する。
     """
-    devices: list[tuple[str, float]] = []
-    # (デバイスキー, 高さに対する横幅アスペクト比)
-    if include_hidden or show_keyboard:
-        devices.append(("keyboard", 2.92))
-    if include_hidden or show_mouse:
-        devices.append(("mouse", 0.68))
-    if include_hidden or show_gamepad:
-        devices.append(("gamepad", 1.42))
-
-    if not devices or area_w < 160 or area_h < 120:
+    all_devices: tuple[tuple[str, float, bool], ...] = (
+        ("keyboard", 2.92, show_keyboard),
+        ("mouse", 0.68, show_mouse),
+        ("gamepad", 1.42, show_gamepad),
+    )
+    if area_w < 160 or area_h < 120:
+        return {}
+    if not include_hidden and not any(vis for _, _, vis in all_devices):
         return {}
 
     margin_left = 10
@@ -370,20 +370,22 @@ def compute_visualizer_dock_rects(
     # 70%（5行）キーボードに合わせて縦幅をコンパクトにしつつキー視認性を確保
     base_h = max(106, min(168, int(round(area_h * 0.148))))
 
-    total_aspect = sum(ratio for _, ratio in devices)
-    total_gaps = gap * (len(devices) - 1)
+    # 常に 3 デバイス合計のアスペクト比で高さを算出することでロック前後のサイズ変動を防止
+    total_aspect = sum(ratio for _, ratio, _ in all_devices)
+    total_gaps = gap * (len(all_devices) - 1)
     max_h_for_width = int((avail_w - total_gaps) / max(0.1, total_aspect))
     max_h_for_height = max(72, area_h - margin_bottom - 16)
     card_h = max(72, min(base_h, max_h_for_width, max_h_for_height))
 
-    widths = [max(56, int(round(card_h * ratio))) for _, ratio in devices]
     start_x = margin_left
     top_y = max(8, area_h - margin_bottom - card_h)
 
     rects: dict[str, tuple[int, int, int, int]] = {}
     cursor_x = start_x
-    for (dev_key, _), w in zip(devices, widths):
-        rects[dev_key] = (cursor_x, top_y, w, card_h)
+    for dev_key, ratio, is_visible in all_devices:
+        w = max(56, int(round(card_h * ratio)))
+        if include_hidden or is_visible:
+            rects[dev_key] = (cursor_x, top_y, w, card_h)
         cursor_x += w + gap
 
     return rects
