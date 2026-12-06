@@ -64,11 +64,8 @@ def _draw_card_frame(
     painter.setPen(QPen(QColor(theme.card_border), 1.15))
     painter.drawPath(path)
 
-    header_h = (
-        max(17.0, min(20.0, rect.height() * 0.13))
-        if edit_mode
-        else max(13.0, min(16.0, rect.height() * 0.10))
-    )
+    # ロック ON/OFF でカード内レイアウトや文字サイズが変わらないよう、ヘッダー高を常に一定に保つ
+    header_h = max(17.0, min(20.0, rect.height() * 0.13))
     header_font = QFont(font_family, max(6, int(round(min(16.0, header_h) * 0.48))), QFont.Weight.Bold)
     painter.setFont(header_font)
 

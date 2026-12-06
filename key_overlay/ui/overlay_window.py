@@ -2471,11 +2471,8 @@ class KeyOverlayWindow(QWidget):
             painter.drawLine(w - 8, h - 4, w - 4, h - 8)
 
         # 上部コンパクトステータスバー（NOW / 武器 / 裏 / プレイ時間）
-        show_top_strip = (
-            self.config.show_current_pressed_bar
-            or self.config.show_session_timer
-            or (not self._click_through)
-        )
+        # ロック ON/OFF で横読みカード領域の高さやフォントサイズが変わらないよう編集状態に依存させない
+        show_top_strip = self.config.show_current_pressed_bar or self.config.show_session_timer
         top_y = 6
         if show_top_strip:
             strip_h = 22
