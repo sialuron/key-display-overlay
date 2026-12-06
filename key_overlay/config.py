@@ -86,6 +86,7 @@ class OverlayConfig:
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
     big_screen_panel_positions: dict[str, list[float]] = field(default_factory=dict)
+    big_screen_panel_sizes: dict[str, list[float]] = field(default_factory=dict)
 
     # プリセット（特定キー → アクションキーワードをログ右端に表示）
     active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
@@ -185,6 +186,26 @@ class OverlayConfig:
                     round(max(0.0, min(1.0, ny)), 6),
                 ]
         self.big_screen_panel_positions = cleaned_positions
+
+        cleaned_sizes: dict[str, list[float]] = {}
+        if isinstance(self.big_screen_panel_sizes, dict):
+            for panel_id, dims in self.big_screen_panel_sizes.items():
+                if panel_id not in BIG_SCREEN_PANEL_IDS:
+                    continue
+                if not isinstance(dims, (list, tuple)) or len(dims) != 2:
+                    continue
+                try:
+                    nw = float(dims[0])
+                    nh = float(dims[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(nw) and math.isfinite(nh)):
+                    continue
+                cleaned_sizes[panel_id] = [
+                    round(max(0.02, min(1.0, nw)), 6),
+                    round(max(0.02, min(1.0, nh)), 6),
+                ]
+        self.big_screen_panel_sizes = cleaned_sizes
 
     def sync_metrics_to_layout(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""

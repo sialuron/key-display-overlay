@@ -6,6 +6,7 @@ import unittest
 
 from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
 from key_overlay.visualizer_state import (
+    BIG_SCREEN_PANEL_MIN_SIZES,
     KEYBOARD_70_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
@@ -16,6 +17,7 @@ from key_overlay.visualizer_state import (
     compute_visualizer_dock_rects,
     resolve_big_screen_panel_rects,
     snap_panel_rect,
+    snap_panel_resize,
 )
 
 
@@ -329,6 +331,63 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         hx, hy, hw, hh = resolved["horizontal_log"]
         self.assertEqual(hx + hw, 1920)
         self.assertEqual(hy + hh, 1080)
+
+    def test_panel_resize_snapping_min_bounds_and_custom_sizes(self) -> None:
+        other = {
+            "mouse": (600, 800, 110, 160),
+            "vertical_log": (1500, 0, 420, 1080),
+        }
+
+        # 1. 右下コーナーリサイズで他パネル左辺 (600) と下辺 (960) にマグネット吸着
+        nx, ny, nw, nh, guides = snap_panel_resize(
+            (100, 800, 460, 140),
+            "rb",
+            34,  # 右端 594 → mouse 左辺 600 に吸着
+            26,  # 下端 966 → mouse 下辺 960 に吸着
+            panel_id="keyboard",
+            screen_w=1920,
+            screen_h=1080,
+            other_rects=other,
+            snap_threshold=14,
+        )
+        self.assertEqual((nx, ny, nw, nh), (100, 800, 500, 160))
+        self.assertEqual({g.orientation for g in guides}, {"v", "h"})
+
+        # 2. 左辺リサイズで最小幅 (vertical_log: 260) を下回らないこと
+        lx, ly, lw, lh, _ = snap_panel_resize(
+            (1500, 0, 420, 1080),
+            "l",
+            350,
+            0,
+            panel_id="vertical_log",
+            screen_w=1920,
+            screen_h=1080,
+            other_rects={},
+            snap_threshold=0,
+        )
+        min_vw, _ = BIG_SCREEN_PANEL_MIN_SIZES["vertical_log"]
+        self.assertEqual(lw, min_vw)
+        self.assertEqual(lx + lw, 1920)
+        self.assertEqual((ly, lh), (0, 1080))
+
+        # 3. resolve_big_screen_panel_rects でカスタムサイズ＋最小サイズクランプが反映されること
+        resolved = resolve_big_screen_panel_rects(
+            1920,
+            1080,
+            preferred_log_width=420,
+            log_layout="both",
+            show_keyboard=True,
+            show_mouse=True,
+            show_gamepad=True,
+            edit_mode=True,
+            custom_positions={"keyboard": [0.1, 0.5]},
+            custom_sizes={
+                "keyboard": [0.4, 0.25],
+                "mouse": [0.01, 0.01],  # 最小サイズへクランプ
+            },
+        )
+        self.assertEqual(resolved["keyboard"], (192, 540, 768, 270))
+        self.assertEqual(resolved["mouse"][2:], BIG_SCREEN_PANEL_MIN_SIZES["mouse"])
 
 
 if __name__ == "__main__":

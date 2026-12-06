@@ -498,6 +498,146 @@ def snap_panel_rect(
     return (snapped_x, snapped_y, guides)
 
 
+BIG_SCREEN_PANEL_MIN_SIZES: dict[str, tuple[int, int]] = {
+    "keyboard": (220, 84),
+    "mouse": (64, 92),
+    "gamepad": (120, 88),
+    "horizontal_log": (220, 86),
+    "vertical_log": (260, 220),
+}
+
+
+def snap_panel_resize(
+    start_rect: tuple[int, int, int, int],
+    edges: str,
+    dx: int,
+    dy: int,
+    *,
+    panel_id: str,
+    screen_w: int,
+    screen_h: int,
+    other_rects: dict[str, tuple[int, int, int, int]],
+    snap_threshold: int = 14,
+    edge_margin: int = 8,
+) -> tuple[int, int, int, int, list[SnapGuide]]:
+    """大画面パネルのリサイズ時に最小サイズ・画面内クランプ・他パネル辺へのマグネット吸着を行う。
+
+    `edges` は `"l"`, `"r"`, `"t"`, `"b"` の組み合わせ（例: `"rb"`, `"l"`, `"lt"`）。
+    """
+    safe_sw = max(1, int(screen_w))
+    safe_sh = max(1, int(screen_h))
+    min_w, min_h = BIG_SCREEN_PANEL_MIN_SIZES.get(panel_id, (120, 80))
+    min_w = min(min_w, safe_sw)
+    min_h = min(min_h, safe_sh)
+    thresh = max(0, int(snap_threshold))
+
+    sx, sy, sw, sh = start_rect
+    left = sx
+    right = sx + sw
+    top = sy
+    bottom = sy + sh
+
+    guides: list[SnapGuide] = []
+
+    if "l" in edges:
+        raw_l = max(0, min(right - min_w, sx + int(round(dx))))
+        best_l: tuple[int, int, int, int] | None = None
+
+        def _cand_l(val: int, gy0: int, gy1: int) -> None:
+            nonlocal best_l
+            if val < 0 or val > right - min_w:
+                return
+            dist = abs(raw_l - val)
+            if dist <= thresh and (best_l is None or dist < best_l[0]):
+                best_l = (dist, val, gy0, gy1)
+
+        for ox, oy, ow, oh in other_rects.values():
+            gy0, gy1 = min(top, oy), max(bottom, oy + oh)
+            _cand_l(ox + ow, gy0, gy1)
+            _cand_l(ox, gy0, gy1)
+        _cand_l(0, 0, safe_sh)
+        _cand_l(edge_margin, 0, safe_sh)
+        if best_l is not None:
+            left = best_l[1]
+            guides.append(SnapGuide("v", left, best_l[2], best_l[3]))
+        else:
+            left = raw_l
+
+    if "r" in edges:
+        raw_r = min(safe_sw, max(left + min_w, sx + sw + int(round(dx))))
+        best_r: tuple[int, int, int, int] | None = None
+
+        def _cand_r(val: int, gy0: int, gy1: int) -> None:
+            nonlocal best_r
+            if val < left + min_w or val > safe_sw:
+                return
+            dist = abs(raw_r - val)
+            if dist <= thresh and (best_r is None or dist < best_r[0]):
+                best_r = (dist, val, gy0, gy1)
+
+        for ox, oy, ow, oh in other_rects.values():
+            gy0, gy1 = min(top, oy), max(bottom, oy + oh)
+            _cand_r(ox, gy0, gy1)
+            _cand_r(ox + ow, gy0, gy1)
+        _cand_r(safe_sw, 0, safe_sh)
+        _cand_r(safe_sw - edge_margin, 0, safe_sh)
+        if best_r is not None:
+            right = best_r[1]
+            guides.append(SnapGuide("v", right, best_r[2], best_r[3]))
+        else:
+            right = raw_r
+
+    if "t" in edges:
+        raw_t = max(0, min(bottom - min_h, sy + int(round(dy))))
+        best_t: tuple[int, int, int, int] | None = None
+
+        def _cand_t(val: int, gx0: int, gx1: int) -> None:
+            nonlocal best_t
+            if val < 0 or val > bottom - min_h:
+                return
+            dist = abs(raw_t - val)
+            if dist <= thresh and (best_t is None or dist < best_t[0]):
+                best_t = (dist, val, gx0, gx1)
+
+        for ox, oy, ow, oh in other_rects.values():
+            gx0, gx1 = min(left, ox), max(right, ox + ow)
+            _cand_t(oy + oh, gx0, gx1)
+            _cand_t(oy, gx0, gx1)
+        _cand_t(0, 0, safe_sw)
+        _cand_t(edge_margin, 0, safe_sw)
+        if best_t is not None:
+            top = best_t[1]
+            guides.append(SnapGuide("h", top, best_t[2], best_t[3]))
+        else:
+            top = raw_t
+
+    if "b" in edges:
+        raw_b = min(safe_sh, max(top + min_h, sy + sh + int(round(dy))))
+        best_b: tuple[int, int, int, int] | None = None
+
+        def _cand_b(val: int, gx0: int, gx1: int) -> None:
+            nonlocal best_b
+            if val < top + min_h or val > safe_sh:
+                return
+            dist = abs(raw_b - val)
+            if dist <= thresh and (best_b is None or dist < best_b[0]):
+                best_b = (dist, val, gx0, gx1)
+
+        for ox, oy, ow, oh in other_rects.values():
+            gx0, gx1 = min(left, ox), max(right, ox + ow)
+            _cand_b(oy, gx0, gx1)
+            _cand_b(oy + oh, gx0, gx1)
+        _cand_b(safe_sh, 0, safe_sw)
+        _cand_b(safe_sh - edge_margin, 0, safe_sw)
+        if best_b is not None:
+            bottom = best_b[1]
+            guides.append(SnapGuide("h", bottom, best_b[2], best_b[3]))
+        else:
+            bottom = raw_b
+
+    return (left, top, max(min_w, right - left), max(min_h, bottom - top), guides)
+
+
 def resolve_big_screen_panel_rects(
     screen_w: int,
     screen_h: int,
@@ -509,8 +649,9 @@ def resolve_big_screen_panel_rects(
     show_gamepad: bool,
     edit_mode: bool,
     custom_positions: dict[str, list[float]] | None = None,
+    custom_sizes: dict[str, list[float]] | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
-    """大画面モードで表示する全パネルの最終矩形（既定位置＋ドラッグ配置上書き）を計算する。"""
+    """大画面モードで表示する全パネルの最終矩形（既定＋カスタムサイズ＋カスタム位置）を計算する。"""
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
     layout = log_layout if log_layout in ("vertical", "horizontal", "both") else "vertical"
@@ -551,7 +692,27 @@ def resolve_big_screen_panel_rects(
         )
         rects.update(dock_rects)
 
-    # ユーザーがドラッグ移動したカスタム位置（正規化座標 0.0〜1.0）を安全にクランプ適用
+    # 1. カスタムサイズ（正規化幅・高）を安全にクランプ適用
+    if custom_sizes:
+        for panel_id, (dx, dy, dw, dh) in list(rects.items()):
+            dims = custom_sizes.get(panel_id)
+            if not isinstance(dims, (list, tuple)) or len(dims) != 2:
+                continue
+            try:
+                nw = float(dims[0])
+                nh = float(dims[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(nw) and math.isfinite(nh)):
+                continue
+            min_w, min_h = BIG_SCREEN_PANEL_MIN_SIZES.get(panel_id, (120, 80))
+            cw = max(min(min_w, safe_w), min(safe_w, int(round(nw * safe_w))))
+            ch = max(min(min_h, safe_h), min(safe_h, int(round(nh * safe_h))))
+            cx = max(0, min(max(0, safe_w - cw), dx))
+            cy = max(0, min(max(0, safe_h - ch), dy))
+            rects[panel_id] = (cx, cy, cw, ch)
+
+    # 2. カスタム位置（正規化座標 0.0〜1.0）を安全にクランプ適用
     if custom_positions:
         for panel_id, (dx, dy, dw, dh) in list(rects.items()):
             pos = custom_positions.get(panel_id)

@@ -304,7 +304,7 @@ def paint_input_visualizer_dock(
                 )
                 painter.restore()
 
-            # ドラッグ中またはホバー中のカード枠をハイライトして移動可能であることを明示
+            # ドラッグ中またはホバー中のカード枠をハイライトして移動・リサイズ可能であることを明示
             if dragging_device == key or hovered_device == key:
                 painter.save()
                 painter.setOpacity(1.0)
@@ -315,6 +315,17 @@ def paint_input_visualizer_dock(
                 painter.setPen(QPen(QColor(active_theme.accent), pen_w, pen_style))
                 painter.drawPath(hl_path)
                 painter.restore()
+
+            # 右下リサイズグリップ（編集中のみ）
+            painter.save()
+            painter.setOpacity(0.95)
+            grip_col = QColor(active_theme.accent)
+            painter.setPen(QPen(grip_col, 1.8))
+            rx2 = qrect.right() - 3
+            ry2 = qrect.bottom() - 3
+            painter.drawLine(rx2 - 9, ry2, rx2, ry2 - 9)
+            painter.drawLine(rx2 - 4, ry2, rx2, ry2 - 4)
+            painter.restore()
 
             painter.save()
             painter.setOpacity(1.0)

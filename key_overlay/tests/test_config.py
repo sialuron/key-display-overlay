@@ -167,6 +167,11 @@ class TestConfigAndUtils(unittest.TestCase):
                     "unknown_panel": [0.5, 0.5],  # 不正キーは除外
                     "mouse": [float("nan"), 0.5],  # NaN は除外
                 },
+                big_screen_panel_sizes={
+                    "keyboard": [0.35, 0.20],
+                    "mouse": [0.001, 2.0],  # [0.02, 1.0] にクランプ
+                    "bad_id": [0.2, 0.2],  # 不正キーは除外
+                },
             )
             both_cfg.save(cfg_path)
             reloaded_both = OverlayConfig.load(cfg_path)
@@ -176,6 +181,13 @@ class TestConfigAndUtils(unittest.TestCase):
                 {
                     "keyboard": [0.12, 0.75],
                     "horizontal_log": [1.0, 0.0],
+                },
+            )
+            self.assertEqual(
+                reloaded_both.big_screen_panel_sizes,
+                {
+                    "keyboard": [0.35, 0.2],
+                    "mouse": [0.02, 1.0],
                 },
             )
 
