@@ -41,22 +41,23 @@ jobs:
       - name: Run unit tests on Windows
         run: python -m unittest discover -s key_overlay/tests -v
 
-      - name: Build single-file Windows EXE (PyInstaller)
+      - name: Build Windows EXE folder (PyInstaller --onedir)
         run: pyinstaller --clean --noconfirm key_display_overlay.spec
 
       - name: Package release archive
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
-          $exeName = "NGSKeyDisplayOverlay_v$ver.exe"
-          $zipName = "NGSKeyDisplayOverlay_v$ver-win64.zip"
+          $appDirName = "NGSKeyDisplayOverlay_v$ver"
+          $zipName = "$appDirName-win64.zip"
           $pkgDir = "release_pkg"
+          if (Test-Path $pkgDir) { Remove-Item -Recurse -Force $pkgDir }
           New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
-          Copy-Item "dist\$exeName" "$pkgDir\"
+          Copy-Item -Recurse "dist\$appDirName\*" "$pkgDir\"
           Copy-Item "使い方説明書.pdf" "$pkgDir\"
           Copy-Item "使い方説明書.md" "$pkgDir\"
           Copy-Item "README.md" "$pkgDir\"
-          Copy-Item -Recurse "presets" "$pkgDir\presets"
+          Copy-Item -Recurse -Force "presets" "$pkgDir\presets"
           Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipName -Force
 
       - name: Upload EXE artifact
@@ -70,6 +71,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/NGSKeyDisplayOverlay_v${{ steps.meta.outputs.version }}.exe
             NGSKeyDisplayOverlay_v${{ steps.meta.outputs.version }}-win64.zip
           generate_release_notes: true

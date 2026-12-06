@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec file for building NGSKeyDisplayOverlay.exe (Windows 64bit)."""
+"""PyInstaller spec file for building NGSKeyDisplayOverlay (Windows 64bit, --onedir)."""
 
 from pathlib import Path
 import re
@@ -10,7 +10,64 @@ ver_match = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
 app_version = ver_match.group(1) if ver_match else "0.0.1"
 exe_name = f"NGSKeyDisplayOverlay_v{app_version}"
 
-# 不要な大型 PySide6 モジュールを除外して単体 EXE のサイズをスリム化
+# Windows PE バージョン情報リソース（Chrome / Defender の誤検知軽減・製品メタデータ明示）
+version_info = None
+try:
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    ver_nums = [int(x) for x in re.findall(r"\d+", app_version)[:4]]
+    while len(ver_nums) < 4:
+        ver_nums.append(0)
+    ver_tuple = tuple(ver_nums[:4])
+    ver_str = ".".join(str(x) for x in ver_tuple)
+
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(
+            filevers=ver_tuple,
+            prodvers=ver_tuple,
+            mask=0x3F,
+            flags=0x0,
+            OS=0x40004,       # VOS_NT_WINDOWS32
+            fileType=0x1,     # VFT_APP
+            subtype=0x0,
+            date=(0, 0),
+        ),
+        kids=[
+            StringFileInfo(
+                [
+                    StringTable(
+                        "040904B0",
+                        [
+                            StringStruct("CompanyName", "sialuron"),
+                            StringStruct(
+                                "FileDescription",
+                                "NGS Key Display Overlay (PSO2:NGS Command History & Input Visualizer)",
+                            ),
+                            StringStruct("FileVersion", ver_str),
+                            StringStruct("InternalName", exe_name),
+                            StringStruct("LegalCopyright", "Copyright (c) sialuron"),
+                            StringStruct("OriginalFilename", f"{exe_name}.exe"),
+                            StringStruct("ProductName", "NGS Key Display Overlay"),
+                            StringStruct("ProductVersion", app_version),
+                        ],
+                    )
+                ]
+            ),
+            VarFileInfo([VarStruct("Translation", [0x0409, 0x04B0])]),
+        ],
+    )
+except Exception:
+    version_info = None
+
+# 不要な大型 PySide6 モジュールを除外して配布サイズをスリム化
 excluded_modules = [
     "PySide6.Qt3DAnimation",
     "PySide6.Qt3DCore",
@@ -89,16 +146,13 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name=exe_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=False,      # 黒いコンソール画面を非表示
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -107,4 +161,15 @@ exe = EXE(
     entitlements_file=None,
     uac_admin=True,     # PSO2:NGS (管理者権限) 上で Raw Input を受信するため自動昇格
     icon=str(icon_path) if icon_path.exists() else None,
+    version=version_info,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name=exe_name,
 )
