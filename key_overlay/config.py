@@ -19,6 +19,9 @@ SUPPORTED_FPS_OPTIONS = (30, 60, 120, 144, 160)
 DURATION_DISPLAY_MODES = ("frames", "seconds", "milliseconds")
 IDLE_CLEAR_OPTIONS = (0, 5, 10, 20, 30)
 FOOTER_RESERVED_HEIGHT = 24
+BIG_SCREEN_LOG_WIDTH = 420
+BIG_SCREEN_LOG_WIDTH_MIN = 300
+BIG_SCREEN_LOG_WIDTH_MAX = 640
 
 
 def compute_row_height_for_font(font_size: int) -> int:
@@ -70,6 +73,13 @@ class OverlayConfig:
     # 配信者モード（指定 .exe がアクティブな間のみ入力を記録・表示）
     streamer_mode_enabled: bool = False
     streamer_target_exe: str = ""
+
+    # 大画面モード（モニターサイズ化＋右側固定ログ＋下部デバイス入力可視化）
+    big_screen_mode: bool = False
+    big_screen_log_width: int = BIG_SCREEN_LOG_WIDTH
+    big_screen_show_keyboard: bool = True
+    big_screen_show_mouse: bool = True
+    big_screen_show_gamepad: bool = True
 
     # プリセット（特定キー → アクションキーワードをログ右端に表示）
     active_preset: str = "pso2ngs_default"  # "" でプリセット OFF
@@ -138,6 +148,14 @@ class OverlayConfig:
         self.panel_background_alpha = max(0, min(220, int(self.panel_background_alpha)))
         self.streamer_mode_enabled = bool(self.streamer_mode_enabled)
         self.streamer_target_exe = str(self.streamer_target_exe or "").strip()
+        self.big_screen_mode = bool(self.big_screen_mode)
+        self.big_screen_log_width = max(
+            BIG_SCREEN_LOG_WIDTH_MIN,
+            min(BIG_SCREEN_LOG_WIDTH_MAX, int(self.big_screen_log_width)),
+        )
+        self.big_screen_show_keyboard = bool(self.big_screen_show_keyboard)
+        self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
+        self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)
 
     def sync_metrics_to_layout(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高・最大行数を同期する。"""

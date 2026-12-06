@@ -139,6 +139,28 @@ class TestConfigAndUtils(unittest.TestCase):
         self.assertEqual(low.duration_display_mode, "seconds")
         self.assertEqual(low.idle_auto_clear_seconds, 0)
 
+    def test_big_screen_mode_config_save_load_and_clamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "big_screen_cfg.json"
+            cfg = OverlayConfig(
+                big_screen_mode=True,
+                big_screen_log_width=9999,
+                big_screen_show_keyboard=True,
+                big_screen_show_mouse=False,
+                big_screen_show_gamepad=True,
+            )
+            cfg.save(cfg_path)
+            loaded = OverlayConfig.load(cfg_path)
+            self.assertTrue(loaded.big_screen_mode)
+            self.assertEqual(loaded.big_screen_log_width, 640)
+            self.assertTrue(loaded.big_screen_show_keyboard)
+            self.assertFalse(loaded.big_screen_show_mouse)
+            self.assertTrue(loaded.big_screen_show_gamepad)
+
+            narrow = OverlayConfig(big_screen_log_width=50)
+            narrow.clamp()
+            self.assertEqual(narrow.big_screen_log_width, 300)
+
     def test_broken_config_falls_back_to_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "broken.json"

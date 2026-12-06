@@ -73,6 +73,23 @@ _HUMAN_KEY_ALIASES: dict[str, str] = {
     "WIN": "KEY_LWIN",
     "LWIN": "KEY_LWIN",
     "RWIN": "KEY_RWIN",
+    # ゲームパッド（XInput）
+    "PADA": "GP_A",
+    "PADB": "GP_B",
+    "PADX": "GP_X",
+    "PADY": "GP_Y",
+    "LB": "GP_LB",
+    "RB": "GP_RB",
+    "LT": "GP_LT",
+    "RT": "GP_RT",
+    "L3": "GP_LS",
+    "R3": "GP_RS",
+    "VIEW": "GP_BACK",
+    "MENU": "GP_START",
+    "D↑": "GP_DPAD_UP",
+    "D↓": "GP_DPAD_DOWN",
+    "D←": "GP_DPAD_LEFT",
+    "D→": "GP_DPAD_RIGHT",
 }
 
 

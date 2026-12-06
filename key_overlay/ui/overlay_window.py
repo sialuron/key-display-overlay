@@ -45,8 +45,9 @@ from ..config import (
 )
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
-from ..models import HistoryEntry, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
+from ..models import HistoryEntry, InputAction, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
 from ..presets import ActionPreset, PresetManager
+from ..visualizer_state import InputVisualizerState, compute_big_screen_log_rect
 from ..win32_window import (
     apply_floating_button_style,
     apply_overlay_window_style,
@@ -55,6 +56,7 @@ from ..win32_window import (
     is_target_exe_active,
     keep_window_topmost,
 )
+from .input_visualizer import paint_input_visualizer_dock
 from .preset_dialog import PresetEditorDialog
 from .streamer_dialog import StreamerModeDialog
 
@@ -69,10 +71,17 @@ _CATEGORY_COLORS: dict[KeyCategory, tuple[str, str, str, str]] = {
 }
 
 _RESIZE_HANDLE_SIZE = 18
-_STREAMER_BTN_WIDTH = 72
-_LOCK_BTN_WIDTH = 76
+_BIG_SCREEN_BTN_WIDTH = 68
+_STREAMER_BTN_WIDTH = 68
+_LOCK_BTN_WIDTH = 72
 _FLOATING_INNER_GAP = 4
-_FLOATING_BAR_WIDTH = _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP + _LOCK_BTN_WIDTH
+_FLOATING_BAR_WIDTH = (
+    _BIG_SCREEN_BTN_WIDTH
+    + _FLOATING_INNER_GAP
+    + _STREAMER_BTN_WIDTH
+    + _FLOATING_INNER_GAP
+    + _LOCK_BTN_WIDTH
+)
 _LOCK_BTN_HEIGHT = 28
 _LOCK_BTN_GAP = 6
 
@@ -97,7 +106,7 @@ def _create_tray_icon() -> QIcon:
 
 
 class LockToggleOverlayButton(QWidget):
-    """ロック中でも常時クリック可能な独立フローティング操作バー（配信者モード＋ロック切替）。
+    """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋配信者モード＋ロック切替）。
 
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
@@ -108,26 +117,27 @@ class LockToggleOverlayButton(QWidget):
         *,
         font_family: str,
         on_toggle: Callable[[], None],
+        on_big_screen_mode: Callable[[], None],
         on_streamer_mode: Callable[[], None],
         on_context_menu: Callable[[QPoint], None],
     ) -> None:
         super().__init__()
         self._font_family = font_family
         self._on_toggle = on_toggle
+        self._on_big_screen_mode = on_big_screen_mode
         self._on_streamer_mode = on_streamer_mode
         self._on_context_menu = on_context_menu
         self._locked = True
+        self._big_screen = False
         self._streamer_enabled = False
         self._streamer_paused = False
         self._hovered_part: str | None = None
 
-        self._streamer_rect = QRect(0, 0, _STREAMER_BTN_WIDTH, _LOCK_BTN_HEIGHT)
-        self._lock_rect = QRect(
-            _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP,
-            0,
-            _LOCK_BTN_WIDTH,
-            _LOCK_BTN_HEIGHT,
-        )
+        self._big_screen_rect = QRect(0, 0, _BIG_SCREEN_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        streamer_x = _BIG_SCREEN_BTN_WIDTH + _FLOATING_INNER_GAP
+        self._streamer_rect = QRect(streamer_x, 0, _STREAMER_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        lock_x = streamer_x + _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP
+        self._lock_rect = QRect(lock_x, 0, _LOCK_BTN_WIDTH, _LOCK_BTN_HEIGHT)
 
         self.setWindowTitle("NGS Key Display Floating Controls")
         self.setWindowFlags(
@@ -142,6 +152,7 @@ class LockToggleOverlayButton(QWidget):
         self.setFixedSize(_FLOATING_BAR_WIDTH, _LOCK_BTN_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(
+            "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
             "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
             "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）"
         )
@@ -150,15 +161,18 @@ class LockToggleOverlayButton(QWidget):
         self,
         *,
         locked: bool,
+        big_screen: bool,
         streamer_enabled: bool,
         streamer_paused: bool,
     ) -> None:
         changed = (
             self._locked != locked
+            or self._big_screen != big_screen
             or self._streamer_enabled != streamer_enabled
             or self._streamer_paused != streamer_paused
         )
         self._locked = locked
+        self._big_screen = big_screen
         self._streamer_enabled = streamer_enabled
         self._streamer_paused = streamer_paused
         if changed:
@@ -176,7 +190,9 @@ class LockToggleOverlayButton(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         part: str | None = None
-        if self._streamer_rect.contains(pos):
+        if self._big_screen_rect.contains(pos):
+            part = "big_screen"
+        elif self._streamer_rect.contains(pos):
             part = "streamer"
         elif self._lock_rect.contains(pos):
             part = "lock"
@@ -193,7 +209,9 @@ class LockToggleOverlayButton(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         if event.button() == Qt.MouseButton.LeftButton:
-            if self._streamer_rect.contains(pos):
+            if self._big_screen_rect.contains(pos):
+                self._on_big_screen_mode()
+            elif self._streamer_rect.contains(pos):
                 self._on_streamer_mode()
             elif self._lock_rect.contains(pos):
                 self._on_toggle()
@@ -207,7 +225,34 @@ class LockToggleOverlayButton(QWidget):
         font = QFont(self._font_family, 8, QFont.Weight.Bold)
         painter.setFont(font)
 
-        # 1. 左側: 配信者モードボタン（ロック中でも常時クリック可能）
+        # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能）
+        b_rect = QRectF(self._big_screen_rect.adjusted(1, 1, -1, -1))
+        b_path = QPainterPath()
+        b_path.addRoundedRect(b_rect, 6, 6)
+        b_hover = self._hovered_part == "big_screen"
+        if self._big_screen:
+            b_bg = QColor(3, 105, 161, 242 if b_hover else 215)
+            b_border = QColor("#7DD3FC")
+            b_fg = QColor("#FFFFFF")
+            b_label = "↩ 通常"
+        else:
+            if b_hover:
+                b_bg = QColor(30, 64, 175, 235)
+                b_border = QColor("#60A5FA")
+                b_fg = QColor("#FFFFFF")
+            else:
+                b_bg = QColor(15, 23, 42, 130)
+                b_border = QColor(148, 163, 184, 120)
+                b_fg = QColor(203, 213, 225, 195)
+            b_label = "🖥 大画面"
+
+        painter.fillPath(b_path, b_bg)
+        painter.setPen(QPen(b_border, 1.3))
+        painter.drawPath(b_path)
+        painter.setPen(b_fg)
+        painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, b_label)
+
+        # 2. 中央: 配信者モードボタン（ロック中でも常時クリック可能）
         s_rect = QRectF(self._streamer_rect.adjusted(1, 1, -1, -1))
         s_path = QPainterPath()
         s_path.addRoundedRect(s_rect, 6, 6)
@@ -240,7 +285,7 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(s_fg)
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
-        # 2. 右側: ロック / 解除切替ボタン
+        # 3. 右端: ロック / 解除切替ボタン
         l_rect = QRectF(self._lock_rect.adjusted(1, 1, -1, -1))
         l_path = QPainterPath()
         l_path.addRoundedRect(l_rect, 6, 6)
@@ -287,6 +332,7 @@ class KeyOverlayWindow(QWidget):
         self.event_logger = event_logger
         self.config.sync_metrics_to_layout()
         self.engine = KeyHistoryEngine(config)
+        self.visualizer_state = InputVisualizerState()
         self.preset_manager = PresetManager(presets_dir)
         self._active_preset: ActionPreset | None = self.preset_manager.get(
             self.config.active_preset
@@ -295,6 +341,7 @@ class KeyOverlayWindow(QWidget):
         self._event_queue: queue.Queue[InputEvent] = queue.Queue(maxsize=4096)
 
         self._click_through = config.click_through
+        self._applying_big_screen = False
         self._dragging = False
         self._resizing = False
         self._drag_offset = QPoint()
@@ -320,6 +367,7 @@ class KeyOverlayWindow(QWidget):
         self._lock_button = LockToggleOverlayButton(
             font_family=self.config.font_family,
             on_toggle=self._on_lock_button_clicked,
+            on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
             on_context_menu=self._on_lock_button_context_menu,
         )
@@ -349,6 +397,19 @@ class KeyOverlayWindow(QWidget):
             self.config.save(self.config_path)
         except OSError:
             pass
+
+    def _get_target_screen_geometry(self) -> QRect:
+        """現在のオーバーレイが属するモニターの全画面矩形を返す。"""
+        center = QPoint(
+            self.config.x + self.config.width // 2,
+            self.config.y + self.config.height // 2,
+        )
+        if self.isVisible() and not self.config.big_screen_mode:
+            center = self.geometry().center()
+        screen = QGuiApplication.screenAt(center) or self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            return screen.geometry()
+        return QRect(0, 0, 1920, 1080)
 
     def _clamp_geometry_to_screens(self) -> None:
         """マルチモニター構成変更などでウィンドウが画面外へ消えていた場合、表示領域内へ戻す。"""
@@ -394,9 +455,15 @@ class KeyOverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
-        self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
-        self._clamp_geometry_to_screens()
         self.setMinimumSize(260, 200)
+        self._applying_big_screen = True
+        try:
+            self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
+            self._clamp_geometry_to_screens()
+            if self.config.big_screen_mode:
+                self.setGeometry(self._get_target_screen_geometry())
+        finally:
+            self._applying_big_screen = False
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -411,8 +478,9 @@ class KeyOverlayWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self.config.width = self.width()
-        self.config.height = self.height()
+        if not self.config.big_screen_mode and not self._applying_big_screen:
+            self.config.width = self.width()
+            self.config.height = self.height()
         self._sync_layout_metrics()
         self._sync_lock_button()
 
@@ -471,12 +539,14 @@ class KeyOverlayWindow(QWidget):
         if self._streamer_target_active and not now_active:
             # 対象アプリから離れた瞬間に押しっぱなし状態を解放してキー張り付きを防ぐ
             self.engine.release_all(time.monotonic())
+            self.visualizer_state.release_all()
         self._streamer_target_active = now_active
         return changed
 
     def _sync_floating_controls_state(self) -> None:
         self._lock_button.set_state(
             locked=self._click_through,
+            big_screen=self.config.big_screen_mode,
             streamer_enabled=bool(
                 self.config.streamer_mode_enabled and self.config.streamer_target_exe
             ),
@@ -497,6 +567,57 @@ class KeyOverlayWindow(QWidget):
         next_edit = self._click_through
         self._act_edit_mode.setChecked(next_edit)
         self._on_toggle_edit_mode(next_edit)
+
+    def _on_big_screen_button_clicked(self) -> None:
+        next_big = not self.config.big_screen_mode
+        self._act_big_screen.setChecked(next_big)
+        self._on_toggle_big_screen_mode(next_big)
+
+    def _on_toggle_big_screen_mode(self, enabled: bool) -> None:
+        """通常ウィンドウモードと大画面モード（モニターサイズ＋右ログ固定＋下部デバイス可視化）を切り替える。"""
+        enabled = bool(enabled)
+        if enabled == self.config.big_screen_mode:
+            return
+        self._dragging = False
+        self._resizing = False
+        self._applying_big_screen = True
+        try:
+            if enabled:
+                # 通常モードの位置・サイズを退避してからモニターサイズへ拡張
+                geo = self.geometry()
+                self.config.x = geo.x()
+                self.config.y = geo.y()
+                self.config.width = geo.width()
+                self.config.height = geo.height()
+                target_geo = self._get_target_screen_geometry()
+                self.config.big_screen_mode = True
+                self.setGeometry(target_geo)
+            else:
+                self.config.big_screen_mode = False
+                self.setGeometry(
+                    self.config.x,
+                    self.config.y,
+                    self.config.width,
+                    self.config.height,
+                )
+                self._clamp_geometry_to_screens()
+        finally:
+            self._applying_big_screen = False
+
+        self._sync_layout_metrics()
+        self._sync_lock_button()
+        self._save_config_safely()
+        self.update()
+
+    def _set_big_screen_device_visibility(self, device: str, visible: bool) -> None:
+        if device == "keyboard":
+            self.config.big_screen_show_keyboard = bool(visible)
+        elif device == "mouse":
+            self.config.big_screen_show_mouse = bool(visible)
+        elif device == "gamepad":
+            self.config.big_screen_show_gamepad = bool(visible)
+        self._save_config_safely()
+        self.update()
 
     def _on_open_streamer_mode_dialog(self) -> None:
         dlg = StreamerModeDialog(
@@ -542,6 +663,26 @@ class KeyOverlayWindow(QWidget):
         self._act_edit_mode.setChecked(not self._click_through)
         self._act_edit_mode.triggered.connect(self._on_toggle_edit_mode)
         menu.addAction(self._act_edit_mode)
+
+        self._act_big_screen = QAction("大画面モード（モニターサイズ＋下部入力可視化）", self)
+        self._act_big_screen.setCheckable(True)
+        self._act_big_screen.setChecked(self.config.big_screen_mode)
+        self._act_big_screen.triggered.connect(self._on_toggle_big_screen_mode)
+        menu.addAction(self._act_big_screen)
+
+        big_dev_menu = menu.addMenu("大画面モード表示デバイス")
+        for dev_key, dev_label, checked in (
+            ("keyboard", "キーボード（左半分）を表示", self.config.big_screen_show_keyboard),
+            ("mouse", "マウス（サイドボタン付き）を表示", self.config.big_screen_show_mouse),
+            ("gamepad", "ゲームパッド（Xbox配置）を表示", self.config.big_screen_show_gamepad),
+        ):
+            act_dev = QAction(dev_label, self)
+            act_dev.setCheckable(True)
+            act_dev.setChecked(checked)
+            act_dev.triggered.connect(
+                lambda c, dk=dev_key: self._set_big_screen_device_visibility(dk, c)
+            )
+            big_dev_menu.addAction(act_dev)
 
         act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
         act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
@@ -846,6 +987,7 @@ class KeyOverlayWindow(QWidget):
     def _on_clear_history(self) -> None:
         self._idle_flush_started_at = None
         self.engine.clear()
+        self.visualizer_state.clear()
         self.update()
 
     def _on_quit(self) -> None:
@@ -857,11 +999,12 @@ class KeyOverlayWindow(QWidget):
             app.quit()
 
     def _save_geometry_and_config(self) -> None:
-        geo = self.geometry()
-        self.config.x = geo.x()
-        self.config.y = geo.y()
-        self.config.width = geo.width()
-        self.config.height = geo.height()
+        if not self.config.big_screen_mode:
+            geo = self.geometry()
+            self.config.x = geo.x()
+            self.config.y = geo.y()
+            self.config.width = geo.width()
+            self.config.height = geo.height()
         self._sync_layout_metrics()
         self._save_config_safely()
 
@@ -888,15 +1031,18 @@ class KeyOverlayWindow(QWidget):
             if recording_paused:
                 # 対象外アプリがアクティブな間はパスワード・チャット保護のため一切記録しない
                 continue
-            self._last_input_at = now
-            if self._idle_flush_started_at is not None:
-                # 自動クリア演出中に新規入力が来たら、古いログを即消去して新しい入力を表示
-                self.engine.clear()
-                self._idle_flush_started_at = None
+            if self.visualizer_state.process_event(ev):
                 changed = True
+            if ev.action != InputAction.AXIS:
+                self._last_input_at = now
+                if self._idle_flush_started_at is not None:
+                    # 自動クリア演出中に新規入力が来たら、古いログを即消去して新しい入力を表示
+                    self.engine.clear()
+                    self._idle_flush_started_at = None
+                    changed = True
             if self.engine.process_event(ev):
                 changed = True
-            if self.event_logger is not None:
+            if self.event_logger is not None and ev.action != InputAction.AXIS:
                 kw = (
                     self._active_preset.resolve_single_code(
                         ev.code,
@@ -940,6 +1086,10 @@ class KeyOverlayWindow(QWidget):
             and entries
             and (now - entries[0].started_at) < 0.30
         )
+        viz_anim_active = bool(
+            self.config.big_screen_mode
+            and self.visualizer_state.has_active_animation(now)
+        )
 
         # 起動時間（秒単位）の更新チェック
         timer_ticked = False
@@ -949,7 +1099,14 @@ class KeyOverlayWindow(QWidget):
                 self._last_timer_second = elapsed_sec
                 timer_ticked = True
 
-        if changed or has_active_hold or anim_active or flush_active or timer_ticked:
+        if (
+            changed
+            or has_active_hold
+            or anim_active
+            or flush_active
+            or viz_anim_active
+            or timer_ticked
+        ):
             self.update()
 
         # 約 1 秒ごとに最前面属性を軽くリフレッシュ（仮想フルスクリーン復帰対策）
@@ -988,6 +1145,9 @@ class KeyOverlayWindow(QWidget):
                 return
             if self._preset_edit_rect.contains(pos):
                 self._on_open_preset_editor()
+                return
+            if self.config.big_screen_mode:
+                # 大画面モード中はモニター固定表示のためドラッグ移動・リサイズを行わない
                 return
             if (
                 pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
@@ -1031,6 +1191,8 @@ class KeyOverlayWindow(QWidget):
         elif self._preset_edit_rect.contains(pos):
             hovered = "preset_edit"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self.config.big_screen_mode:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         elif (
             pos.x() >= self.width() - _RESIZE_HANDLE_SIZE
             and pos.y() >= self.height() - _RESIZE_HANDLE_SIZE
@@ -1063,8 +1225,24 @@ class KeyOverlayWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
-        rect = self.rect()
+        full_rect = self.rect()
         now = time.monotonic()
+
+        if self.config.big_screen_mode:
+            lx, ly, lw, lh = compute_big_screen_log_rect(
+                full_rect.width(),
+                full_rect.height(),
+                self.config.big_screen_log_width,
+            )
+            log_rect = QRect(lx, ly, lw, lh)
+        else:
+            log_rect = full_rect
+
+        local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
+
+        # --- 右側固定ログパネル（通常モード時はウィンドウ全体）を描画 ---
+        painter.save()
+        painter.translate(log_rect.topLeft())
 
         # 背景パネル（完全透過 or 半透明暗背景）
         bg_alpha = self.config.panel_background_alpha
@@ -1072,7 +1250,7 @@ class KeyOverlayWindow(QWidget):
             bg_alpha = max(bg_alpha, 130)
         if bg_alpha > 0:
             panel_path = QPainterPath()
-            panel_path.addRoundedRect(QRectF(rect.adjusted(2, 2, -2, -2)), 10, 10)
+            panel_path.addRoundedRect(QRectF(local_rect.adjusted(2, 2, -2, -2)), 10, 10)
             painter.fillPath(panel_path, QColor(10, 14, 24, bg_alpha))
 
         # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
@@ -1081,30 +1259,43 @@ class KeyOverlayWindow(QWidget):
         if not self._click_through:
             pen = QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.DashLine)
             painter.setPen(pen)
-            painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 10, 10)
+            painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
-            banner_w = max(80, rect.width() - 16 - btn_reserve)
+            banner_w = max(80, local_rect.width() - 16 - btn_reserve)
             banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
             banner_path = QPainterPath()
             banner_path.addRoundedRect(banner_rect, 6, 6)
             painter.fillPath(banner_path, QColor(14, 165, 233, 195))
             painter.setFont(self._font_banner)
             painter.setPen(QColor("#FFFFFF"))
-            banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
+            if self.config.big_screen_mode:
+                banner_text = "大画面調整中（右ログ固定）" if banner_w >= 145 else "大画面中"
+            else:
+                banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
             painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
             top_y += _LOCK_BTN_HEIGHT + 6
 
             # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
-            top_y = self._paint_edit_toolbar(painter, top_y, rect.width())
+            top_y = self._paint_edit_toolbar(painter, top_y, local_rect.width())
 
             # プリセット選択＆編集ツールバー（配置調整中のみ表示）
-            top_y = self._paint_preset_toolbar(painter, top_y, rect.width())
+            top_y = self._paint_preset_toolbar(painter, top_y, local_rect.width())
 
-            # 右下リサイズハンドル
-            painter.setPen(QPen(QColor("#38BDF8"), 2.0))
-            w, h = rect.width(), rect.height()
-            painter.drawLine(w - 14, h - 4, w - 4, h - 14)
-            painter.drawLine(w - 9, h - 4, w - 4, h - 9)
+            # ツールバーボタンのヒット領域をウィンドウ実座標へオフセット
+            if log_rect.x() != 0 or log_rect.y() != 0:
+                offset = log_rect.topLeft()
+                self._font_minus_rect.translate(offset)
+                self._font_plus_rect.translate(offset)
+                self._quit_btn_rect.translate(offset)
+                self._preset_select_rect.translate(offset)
+                self._preset_edit_rect.translate(offset)
+
+            # 右下リサイズハンドル（通常モードのみ）
+            if not self.config.big_screen_mode:
+                painter.setPen(QPen(QColor("#38BDF8"), 2.0))
+                w, h = local_rect.width(), local_rect.height()
+                painter.drawLine(w - 14, h - 4, w - 4, h - 14)
+                painter.drawLine(w - 9, h - 4, w - 4, h - 9)
         else:
             self._font_minus_rect = QRect()
             self._font_plus_rect = QRect()
@@ -1119,7 +1310,7 @@ class KeyOverlayWindow(QWidget):
             top_y = self._paint_current_pressed_bar(
                 painter,
                 top_y,
-                rect.width(),
+                local_rect.width(),
                 reserve_right=reserve_right,
                 now=now,
             )
@@ -1131,7 +1322,7 @@ class KeyOverlayWindow(QWidget):
         entries = self.engine.entries
         row_h = self.config.row_height
         footer_h = FOOTER_RESERVED_HEIGHT if self.config.show_session_timer else 0
-        available_h = max(0, rect.height() - top_y - 8 - footer_h)
+        available_h = max(0, local_rect.height() - top_y - 8 - footer_h)
         visible_count = min(len(entries), self.config.max_rows, max(1, available_h // row_h))
         visible_entries = entries[:visible_count]
 
@@ -1147,7 +1338,7 @@ class KeyOverlayWindow(QWidget):
                 push_offset = (1.0 - eased) * (row_h * 0.65)
 
         painter.save()
-        painter.setClipRect(QRect(0, top_y - 2, rect.width(), max(0, available_h + 4)))
+        painter.setClipRect(QRect(0, top_y - 2, local_rect.width(), max(0, available_h + 4)))
 
         flush_elapsed: float | None = (
             max(0.0, now - self._idle_flush_started_at)
@@ -1195,7 +1386,7 @@ class KeyOverlayWindow(QWidget):
                 entry,
                 int(round(y_pos)),
                 row_h,
-                rect.width(),
+                local_rect.width(),
                 now,
                 row_alpha,
                 is_newest,
@@ -1212,7 +1403,7 @@ class KeyOverlayWindow(QWidget):
             )
             scan_alpha = int(145 * (1.0 - scan_p))
             if scan_alpha > 4:
-                scan_rect = QRectF(8, scan_y - 10, max(20, rect.width() - 16), 20)
+                scan_rect = QRectF(8, scan_y - 10, max(20, local_rect.width() - 16), 20)
                 scan_grad = QLinearGradient(scan_rect.left(), scan_rect.top(), scan_rect.left(), scan_rect.bottom())
                 scan_grad.setColorAt(0.0, QColor(56, 189, 248, 0))
                 scan_grad.setColorAt(0.5, QColor(56, 189, 248, scan_alpha))
@@ -1223,7 +1414,25 @@ class KeyOverlayWindow(QWidget):
 
         # 画面下部の起動時間（プレイ時間）フッター描画
         if self.config.show_session_timer:
-            self._paint_session_footer(painter, rect, now)
+            self._paint_session_footer(painter, local_rect, now)
+
+        painter.restore()
+
+        # --- 大画面モード時: 画面下部のキーボード・マウス・ゲームパッド可視化ドックを描画 ---
+        if self.config.big_screen_mode and log_rect.left() > 160:
+            viz_area = QRect(0, 0, log_rect.left(), full_rect.height())
+            paint_input_visualizer_dock(
+                painter,
+                viz_area,
+                self.visualizer_state,
+                show_keyboard=self.config.big_screen_show_keyboard,
+                show_mouse=self.config.big_screen_show_mouse,
+                show_gamepad=self.config.big_screen_show_gamepad,
+                enable_animations=self.config.enable_animations,
+                opacity=self.config.opacity,
+                font_family=self.config.font_family,
+                now=now,
+            )
 
         painter.end()
 
@@ -1266,8 +1475,8 @@ class KeyOverlayWindow(QWidget):
             label_text,
         )
 
-        # 右下に現在の基準 FPS / 時間単位を小さく表示（配置調整中はリサイズハンドルを避ける）
-        right_margin = 22 if not self._click_through else 10
+        # 右下に現在の基準 FPS / 時間単位を小さく表示（通常モードの配置調整中はリサイズハンドルを避ける）
+        right_margin = 22 if (not self._click_through and not self.config.big_screen_mode) else 10
         right_cursor = rect.width() - right_margin
 
         if self.config.show_frame_count:

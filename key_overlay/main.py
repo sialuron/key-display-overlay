@@ -14,6 +14,7 @@ from .providers import (
     InputManager,
     WindowsPollingInputProvider,
     WindowsRawInputProvider,
+    XInputGamepadProvider,
     is_running_as_admin,
 )
 
@@ -133,12 +134,13 @@ def main(argv: list[str] | None = None) -> int:
                 _safe_print("[Info] デモ入力モード (--demo) で起動しました。")
             manager.register(DemoInputProvider(loop=True))
         elif args.backend == "poll":
-            _safe_print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz)")
+            _safe_print("[Info] 入力バックエンド: GetAsyncKeyState ポーリング (120Hz) + XInput ゲームパッド")
             manager.register(WindowsPollingInputProvider(capture_keyboard=True, capture_mouse=True))
+            manager.register(XInputGamepadProvider())
         else:
             admin = is_running_as_admin()
             _safe_print(
-                f"[Info] 入力バックエンド: Windows Raw Input API (管理者権限: {'ON' if admin else 'OFF'})"
+                f"[Info] 入力バックエンド: Windows Raw Input API + XInput (管理者権限: {'ON' if admin else 'OFF'})"
             )
             if not admin:
                 _safe_print(
@@ -146,8 +148,7 @@ def main(argv: list[str] | None = None) -> int:
                     "PowerShell を「管理者として実行」して起動するか、`--backend poll` をお試しください。"
                 )
             manager.register(WindowsRawInputProvider(capture_keyboard=True, capture_mouse=True))
-            # 将来ゲームパッド対応を有効にする場合は、ここにプロバイダを追加するだけ:
-            # manager.register(XInputGamepadProvider(user_index=0))
+            manager.register(XInputGamepadProvider())
 
         try:
             manager.start_all(window.enqueue_event)

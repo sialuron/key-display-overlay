@@ -1,0 +1,147 @@
+"""大画面モードの入力ビジュアライザ状態管理・レイアウト計算のユニットテスト。"""
+
+from __future__ import annotations
+
+import unittest
+
+from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
+from key_overlay.visualizer_state import (
+    KEYBOARD_GRID_HEIGHT_U,
+    KEYBOARD_GRID_WIDTH_U,
+    LEFT_HALF_KEYBOARD_LAYOUT,
+    InputVisualizerState,
+    compute_big_screen_log_rect,
+    compute_visualizer_dock_rects,
+)
+
+
+class TestVisualizerStateAndLayout(unittest.TestCase):
+    def test_left_half_keyboard_layout_valid_and_non_overlapping(self) -> None:
+        codes = {k.code for k in LEFT_HALF_KEYBOARD_LAYOUT}
+        for required in (
+            "KEY_ESC",
+            "KEY_F1",
+            "KEY_F5",
+            "KEY_HANKAKU_ZENKAKU",
+            "KEY_1",
+            "KEY_6",
+            "KEY_TAB",
+            "KEY_W",
+            "KEY_A",
+            "KEY_S",
+            "KEY_D",
+            "KEY_LSHIFT",
+            "KEY_LCTRL",
+            "KEY_LALT",
+            "KEY_SPACE",
+        ):
+            self.assertIn(required, codes)
+
+        for idx, a in enumerate(LEFT_HALF_KEYBOARD_LAYOUT):
+            self.assertGreaterEqual(a.x_u, 0.0)
+            self.assertGreaterEqual(a.y_u, 0.0)
+            self.assertLessEqual(a.x_u + a.w_u, KEYBOARD_GRID_WIDTH_U + 1e-6)
+            self.assertLessEqual(a.y_u + a.h_u, KEYBOARD_GRID_HEIGHT_U + 1e-6)
+            for b in LEFT_HALF_KEYBOARD_LAYOUT[idx + 1 :]:
+                overlap_x = (a.x_u < b.x_u + b.w_u - 1e-6) and (b.x_u < a.x_u + a.w_u - 1e-6)
+                overlap_y = (a.y_u < b.y_u + b.h_u - 1e-6) and (b.y_u < a.y_u + a.h_u - 1e-6)
+                self.assertFalse(
+                    overlap_x and overlap_y,
+                    f"キー定義が重なっています: {a.code} vs {b.code}",
+                )
+
+    def test_visualizer_state_press_release_wheel_and_axes(self) -> None:
+        st = InputVisualizerState()
+        self.assertFalse(st.gamepad_seen)
+
+        # キー押下・解放と残光減衰
+        st.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_W", "W", InputAction.PRESS, KeyCategory.MOVEMENT, timestamp=10.0)
+        )
+        self.assertTrue(st.is_pressed("KEY_W"))
+        self.assertEqual(st.glow_for("KEY_W", 10.5), 1.0)
+
+        st.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_W", "W", InputAction.RELEASE, KeyCategory.MOVEMENT, timestamp=11.0)
+        )
+        self.assertFalse(st.is_pressed("KEY_W"))
+        self.assertAlmostEqual(st.glow_for("KEY_W", 11.1, fade_sec=0.20), 0.5, places=3)
+        self.assertTrue(st.has_active_animation(11.1, fade_sec=0.20))
+        self.assertEqual(st.glow_for("KEY_W", 11.25, fade_sec=0.20), 0.0)
+        self.assertFalse(st.has_active_animation(11.25, fade_sec=0.20))
+
+        # alt_codes（右 Shift で Shift キーが反応）
+        st.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_RSHIFT", "RShift", InputAction.PRESS, KeyCategory.MODIFIER, timestamp=12.0)
+        )
+        self.assertTrue(st.is_pressed("KEY_LSHIFT", alt_codes=("KEY_RSHIFT",)))
+        self.assertEqual(st.glow_for("KEY_LSHIFT", 12.0, alt_codes=("KEY_RSHIFT",)), 1.0)
+
+        # マウスサイドボタン & ホイール瞬間発光
+        st.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_MB4", "MB4", InputAction.PRESS, KeyCategory.MOUSE, timestamp=12.1)
+        )
+        self.assertTrue(st.is_pressed("MOUSE_MB4"))
+        st.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_WHEEL_UP", "Wheel↑", InputAction.WHEEL, KeyCategory.WHEEL, timestamp=12.2)
+        )
+        self.assertGreater(st.glow_for("MOUSE_WHEEL_UP", 12.3, fade_sec=0.25), 0.5)
+
+        # ゲームパッドアナログ軸と接続検知
+        st.process_event(
+            InputEvent(DeviceType.GAMEPAD, "GP_AXIS_LX", "LX", InputAction.AXIS, KeyCategory.GAMEPAD, timestamp=12.4, value=0.75)
+        )
+        self.assertTrue(st.gamepad_seen)
+        self.assertAlmostEqual(st.axis_value("GP_AXIS_LX"), 0.75)
+
+        st.release_all()
+        self.assertFalse(st.is_pressed("MOUSE_MB4"))
+        self.assertEqual(st.axis_value("GP_AXIS_LX"), 0.0)
+
+    def test_big_screen_log_rect_fixed_right_and_responsive_dock(self) -> None:
+        # 1920x1080: 右端に固定幅 420px
+        lx, ly, lw, lh = compute_big_screen_log_rect(1920, 1080, 420)
+        self.assertEqual((lx, ly, lw, lh), (1500, 0, 420, 1080))
+
+        # 2560x1440: 右端に固定幅 420px
+        lx2, ly2, lw2, lh2 = compute_big_screen_log_rect(2560, 1440, 420)
+        self.assertEqual((lx2, ly2, lw2, lh2), (2140, 0, 420, 1440))
+
+        # 各種モニター解像度で下部ドックの 3 デバイスが重ならず領域内に収まること
+        for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            log_x, _, _, _ = compute_big_screen_log_rect(screen_w, screen_h, 420)
+            rects = compute_visualizer_dock_rects(
+                log_x,
+                screen_h,
+                show_keyboard=True,
+                show_mouse=True,
+                show_gamepad=True,
+            )
+            self.assertEqual(set(rects.keys()), {"keyboard", "mouse", "gamepad"})
+            ordered = [rects["keyboard"], rects["mouse"], rects["gamepad"]]
+            for x, y, w, h in ordered:
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, screen_h // 2)
+                self.assertLessEqual(x + w, log_x)
+                self.assertLessEqual(y + h, screen_h)
+                self.assertGreater(w, 50)
+                self.assertGreater(h, 80)
+            # 横方向に重なっていないこと
+            self.assertLess(ordered[0][0] + ordered[0][2], ordered[1][0])
+            self.assertLess(ordered[1][0] + ordered[1][2], ordered[2][0])
+
+        # 全デバイス OFF なら空辞書
+        self.assertEqual(
+            compute_visualizer_dock_rects(
+                1500,
+                1080,
+                show_keyboard=False,
+                show_mouse=False,
+                show_gamepad=False,
+            ),
+            {},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
