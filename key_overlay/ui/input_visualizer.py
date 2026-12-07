@@ -1169,6 +1169,15 @@ def compute_timer_button_rects(card_rect: QRect) -> tuple[QRect, QRect]:
     )
 
 
+def _pick_fitting_button_label(font: QFont, max_width: float, candidates: tuple[str, ...]) -> str:
+    """ボタン幅に収まる最も情報量の多いラベル候補を返す。"""
+    fm = QFontMetricsF(font)
+    for text in candidates:
+        if fm.horizontalAdvance(text) <= max_width:
+            return text
+    return candidates[-1]
+
+
 def paint_timer_buttons(
     painter: QPainter,
     start_rect: QRect,
@@ -1177,14 +1186,12 @@ def paint_timer_buttons(
     theme: ThemePalette,
     running: bool,
     hovered_btn: str | None = None,
+    start_hotkey: str = "",
+    stop_hotkey: str = "",
     font_family: str = "Segoe UI",
     opacity: float = 0.92,
 ) -> None:
-    """待機タイマーの［スタート/0から再開］と［ストップ］ボタンを描画する。
-
-    編集モード時はオーバーレイ本体、ロック時は独立フローティング操作ウィジェットの双方から
-    同じ関数で描画することで、ロック ON/OFF 時の見た目と文字サイズを完全一致させる。
-    """
+    """待機タイマーの［スタート/0から再開］と［ストップ］ボタンを描画する。"""
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -1205,10 +1212,21 @@ def paint_timer_buttons(
         s_bg = s_bg.darker(110) if theme.is_light else s_bg.lighter(116)
     s_border = QColor(theme.accent_soft if not theme.is_light else theme.accent)
     s_fg = QColor(theme.text_on_accent)
+    s_hk = start_hotkey.strip()
+    s_avail = max(16.0, float(start_rect.width()) - 6.0)
     if running:
-        s_label = "↻ 0から再開" if start_rect.width() >= 96 else "↻ 0再開"
+        s_cands: tuple[str, ...] = (
+            (f"↻ 0から再開 [{s_hk}]", f"↻ 0再開 [{s_hk}]", f"↻ [{s_hk}]", "↻ 0から再開", "↻ 0再開")
+            if s_hk
+            else ("↻ 0から再開", "↻ 0再開")
+        )
     else:
-        s_label = "▶ スタート" if start_rect.width() >= 88 else "▶ 開始"
+        s_cands = (
+            (f"▶ スタート [{s_hk}]", f"▶ 開始 [{s_hk}]", f"▶ [{s_hk}]", "▶ スタート", "▶ 開始")
+            if s_hk
+            else ("▶ スタート", "▶ 開始")
+        )
+    s_label = _pick_fitting_button_label(btn_font, s_avail, s_cands)
 
     painter.fillPath(s_path, s_bg)
     painter.setPen(QPen(s_border, 1.25 if s_hover else 1.05))
@@ -1231,7 +1249,14 @@ def paint_timer_buttons(
             p_bg = p_bg.darker(108) if theme.is_light else p_bg.lighter(120)
         p_border = QColor(theme.accent) if p_hover else QColor(theme.surface_border)
         p_fg = QColor(theme.text_secondary if p_hover else theme.text_muted)
-    p_label = "■ ストップ" if stop_rect.width() >= 72 else "■ 停止"
+    p_hk = stop_hotkey.strip()
+    p_avail = max(14.0, float(stop_rect.width()) - 6.0)
+    p_cands: tuple[str, ...] = (
+        (f"■ ストップ [{p_hk}]", f"■ 停止 [{p_hk}]", f"■ [{p_hk}]", "■ ストップ", "■ 停止")
+        if p_hk
+        else ("■ ストップ", "■ 停止")
+    )
+    p_label = _pick_fitting_button_label(btn_font, p_avail, p_cands)
 
     painter.fillPath(p_path, p_bg)
     painter.setPen(QPen(p_border, 1.2 if p_hover else 1.0))
@@ -1251,15 +1276,18 @@ def paint_wait_timer_card(
     is_on: bool = True,
     edit_mode: bool = False,
     hovered_toggle: bool = False,
+    hovered_edit: bool = False,
     hovered_device: str | None = None,
     dragging_device: str | None = None,
     hovered_timer_btn: str | None = None,
+    start_hotkey: str = "",
+    stop_hotkey: str = "",
     paint_buttons: bool = True,
     opacity: float = 0.92,
     font_family: str = "Segoe UI",
     now: float = 0.0,
-) -> tuple[QRect | None, QRect, QRect]:
-    """大画面モードの待機タイマーカードを描画し、`(toggle_rect, start_rect, stop_rect)` を返す。"""
+) -> tuple[QRect | None, QRect | None, QRect, QRect]:
+    """大画面モードの待機タイマーカードを描画し、`(toggle_rect, edit_btn_rect, start_rect, stop_rect)` を返す。"""
     active_theme = theme or get_theme(None)
     base_opacity = max(0.35, min(1.0, float(opacity)))
     start_rect, stop_rect = compute_timer_button_rects(card_rect)
@@ -1339,7 +1367,7 @@ def paint_wait_timer_card(
 
     painter.restore()
 
-    # 下部［スタート/0再開］［ストップ］ボタン（ロック時は独立フローティング側で描画する場合あり）
+    # 下部［スタート/0再開］［ストップ］ボタン
     if paint_buttons:
         paint_timer_buttons(
             painter,
@@ -1348,11 +1376,14 @@ def paint_wait_timer_card(
             theme=active_theme,
             running=timer_state.running,
             hovered_btn=hovered_timer_btn if is_on else None,
+            start_hotkey=start_hotkey,
+            stop_hotkey=stop_hotkey,
             font_family=font_family,
             opacity=base_opacity if is_on else base_opacity * 0.34,
         )
 
     toggle_rect: QRect | None = None
+    edit_btn_rect: QRect | None = None
     if edit_mode:
         if not is_on:
             painter.save()
@@ -1396,10 +1427,30 @@ def paint_wait_timer_card(
             hovered=hovered_toggle,
             font_family=font_family,
         )
+
+        # ON/OFF ボタンの左隣にタイマーボタン設定の［✎ 編集］ボタンを配置
+        edit_label = "✎ 編集" if card_rect.width() >= 146 else "✎"
+        edit_w = 44 if card_rect.width() >= 146 else 24
+        edit_h = 18
+        edit_x = toggle_rect.left() - edit_w - 4
+        if edit_x >= card_rect.left() + 40:
+            edit_btn_rect = QRect(edit_x, card_rect.top() + 3, edit_w, edit_h)
+            e_rf = QRectF(edit_btn_rect)
+            e_path = QPainterPath()
+            e_path.addRoundedRect(e_rf, 5, 5)
+            e_bg = QColor(217, 119, 6, 245) if hovered_edit else QColor(180, 83, 9, 225)
+            e_border = QColor("#FDE68A") if hovered_edit else QColor("#FCD34D")
+            painter.fillPath(e_path, e_bg)
+            painter.setPen(QPen(e_border, 1.2))
+            painter.drawPath(e_path)
+            e_font = QFont(font_family, 8, QFont.Weight.Bold)
+            painter.setFont(e_font)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(e_rf, Qt.AlignmentFlag.AlignCenter, edit_label)
         painter.restore()
 
     painter.restore()
-    return (toggle_rect, start_rect, stop_rect)
+    return (toggle_rect, edit_btn_rect, start_rect, stop_rect)
 
 
 def _fit_single_line_font(

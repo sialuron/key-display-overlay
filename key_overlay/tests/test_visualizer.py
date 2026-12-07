@@ -6,12 +6,14 @@ from datetime import datetime
 import unittest
 
 from key_overlay.models import DeviceType, InputAction, InputEvent, KeyCategory
+from key_overlay.presets import gamepad_code_to_token, normalize_key_token
 from key_overlay.visualizer_state import (
     BIG_SCREEN_PANEL_MIN_SIZES,
     KEYBOARD_75_LAYOUT,
     KEYBOARD_GRID_HEIGHT_U,
     KEYBOARD_GRID_WIDTH_U,
     InputVisualizerState,
+    TimerHotkeyMatcher,
     WaitTimerState,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
@@ -612,6 +614,76 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
                     overlap_x > 0 and overlap_y > 0,
                     f"Info {(ix, iy, iw, ih)} overlaps {other_id} {(ox, oy, ow, oh)} on {screen_w}x{screen_h}",
                 )
+
+    def test_timer_hotkey_matcher_keys_combos_gamepad_and_repeat_suppression(self) -> None:
+        def _ev(dev: DeviceType, code: str, action: InputAction) -> InputEvent:
+            return InputEvent(dev, code, code, action, KeyCategory.ACTION, timestamp=1.0)
+
+        # 1. 単押しキー（移動キー W を押しっぱなしでも発火・OS リピートは抑止）
+        matcher = TimerHotkeyMatcher(start_key="F9", stop_key="F10")
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_W", InputAction.PRESS)))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.PRESS)),
+            "start",
+        )
+        # 押しっぱなし中のキーリピートや他キー押下では再発火しない
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.PRESS)))
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_D", InputAction.PRESS)))
+        # 離してから再度押すと再発火（0リセット再開）
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.RELEASE)))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.PRESS)),
+            "start",
+        )
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F10", InputAction.PRESS)),
+            "stop",
+        )
+
+        # 2. 同時押し優先（Ctrl+F1 と F1 の競合時は長い同時押しを優先）
+        matcher.release_all()
+        matcher.set_bindings(start_key="Ctrl+F1", stop_key="F1")
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_LCTRL", InputAction.PRESS)))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F1", InputAction.PRESS)),
+            "start",
+        )
+        matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F1", InputAction.RELEASE))
+        matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_LCTRL", InputAction.RELEASE))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F1", InputAction.PRESS)),
+            "stop",
+        )
+
+        # 3. ゲームパッド同時押し・マウスサイドボタン・ホイール・ナビゲーションキー
+        self.assertEqual(normalize_key_token(gamepad_code_to_token("GP_A")), "GP_A")
+        self.assertEqual(normalize_key_token(gamepad_code_to_token("GP_LB")), "GP_LB")
+        self.assertEqual(normalize_key_token(gamepad_code_to_token("GP_START")), "GP_START")
+        self.assertEqual(normalize_key_token("Num+"), "KEY_NUM_ADD")
+        self.assertEqual(normalize_key_token("Home"), "KEY_HOME")
+
+        matcher.release_all()
+        matcher.set_bindings(start_key="LB+Menu", stop_key="Shift+Wheel↑")
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.GAMEPAD, "GP_LB", InputAction.PRESS)))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.GAMEPAD, "GP_START", InputAction.PRESS)),
+            "start",
+        )
+        matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_LSHIFT", InputAction.PRESS))
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.MOUSE, "MOUSE_WHEEL_UP", InputAction.PRESS)),
+            "stop",
+        )
+        # ホイールは押下状態に残らないので連続回転でも反応する
+        self.assertEqual(
+            matcher.process_event(_ev(DeviceType.MOUSE, "MOUSE_WHEEL_UP", InputAction.PRESS)),
+            "stop",
+        )
+
+        # 4. 未設定時は何も発火しない
+        matcher.release_all()
+        matcher.set_bindings(start_key="", stop_key="")
+        self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.PRESS)))
 
 
 if __name__ == "__main__":

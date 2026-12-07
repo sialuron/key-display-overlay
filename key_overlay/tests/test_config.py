@@ -150,6 +150,8 @@ class TestConfigAndUtils(unittest.TestCase):
                 big_screen_show_mouse=False,
                 big_screen_show_gamepad=True,
                 big_screen_show_timer=False,
+                big_screen_timer_start_key="  Ctrl+F9  ",
+                big_screen_timer_stop_key="  F10  ",
                 big_screen_show_info=False,
                 big_screen_info_text="  PSO2:NGS 配信中  ",
             )
@@ -162,6 +164,8 @@ class TestConfigAndUtils(unittest.TestCase):
             self.assertFalse(loaded.big_screen_show_mouse)
             self.assertTrue(loaded.big_screen_show_gamepad)
             self.assertFalse(loaded.big_screen_show_timer)
+            self.assertEqual(loaded.big_screen_timer_start_key, "Ctrl+F9")
+            self.assertEqual(loaded.big_screen_timer_stop_key, "F10")
             self.assertFalse(loaded.big_screen_show_info)
             self.assertEqual(loaded.big_screen_info_text, "PSO2:NGS 配信中")
 

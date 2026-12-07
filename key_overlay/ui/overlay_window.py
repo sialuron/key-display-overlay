@@ -46,12 +46,21 @@ from ..config import (
 )
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
-from ..models import HistoryEntry, InputAction, InputEvent, KeyBadge, KeyCategory, format_elapsed_hms
-from ..presets import ActionPreset, PresetManager
+from ..models import (
+    DeviceType,
+    HistoryEntry,
+    InputAction,
+    InputEvent,
+    KeyBadge,
+    KeyCategory,
+    format_elapsed_hms,
+)
+from ..presets import ActionPreset, PresetManager, gamepad_code_to_token
 from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import (
     InputVisualizerState,
     SnapGuide,
+    TimerHotkeyMatcher,
     WaitTimerState,
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
@@ -75,8 +84,10 @@ from .input_visualizer import (
     paint_input_visualizer_dock,
     paint_wait_timer_card,
 )
+from .key_capture import KeyCaptureDialog
 from .preset_dialog import PresetEditorDialog
 from .streamer_dialog import StreamerModeDialog
+from .timer_dialog import TimerSettingsDialog
 
 _RESIZE_HANDLE_SIZE = 18
 _BIG_SCREEN_BTN_WIDTH = 68
@@ -480,6 +491,10 @@ class KeyOverlayWindow(QWidget):
         self.engine = KeyHistoryEngine(config)
         self.visualizer_state = InputVisualizerState()
         self.wait_timer = WaitTimerState()
+        self.timer_hotkeys = TimerHotkeyMatcher(
+            start_key=self.config.big_screen_timer_start_key,
+            stop_key=self.config.big_screen_timer_stop_key,
+        )
         self.preset_manager = PresetManager(presets_dir)
         self._active_preset: ActionPreset | None = self.preset_manager.get(
             self.config.active_preset
@@ -515,7 +530,10 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_reset_rect = QRect()
         self._timer_start_rect = QRect()
         self._timer_stop_rect = QRect()
+        self._timer_edit_rect = QRect()
         self._info_edit_rect = QRect()
+        self._editing_timer_settings = False
+        self._active_capture_dialog: KeyCaptureDialog | None = None
         self._big_panel_rects: dict[str, tuple[int, int, int, int]] = {}
         self._dragging_panel_id: str | None = None
         self._panel_drag_offset = QPoint()
@@ -720,6 +738,7 @@ class KeyOverlayWindow(QWidget):
             # 対象アプリから離れた瞬間に押しっぱなし状態を解放してキー張り付きを防ぐ
             self.engine.release_all(time.monotonic())
             self.visualizer_state.release_all()
+            self.timer_hotkeys.release_all()
         self._streamer_target_active = now_active
         return changed
 
@@ -814,6 +833,33 @@ class KeyOverlayWindow(QWidget):
         self.wait_timer.stop(now)
         self._last_wait_timer_tenth = -1
         self.update()
+
+    def _set_active_capture_dialog(self, dlg: KeyCaptureDialog | None) -> None:
+        self._active_capture_dialog = dlg
+
+    def _on_open_timer_settings_dialog(self) -> None:
+        """待機タイマーのスタート／ストップ用ボタン設定ダイアログを開く。"""
+        self._editing_timer_settings = True
+        self.timer_hotkeys.release_all()
+        try:
+            dlg = TimerSettingsDialog(
+                start_key=self.config.big_screen_timer_start_key,
+                stop_key=self.config.big_screen_timer_stop_key,
+                on_capture_dialog_changed=self._set_active_capture_dialog,
+            )
+            if dlg.exec():
+                self.config.big_screen_timer_start_key = dlg.start_key
+                self.config.big_screen_timer_stop_key = dlg.stop_key
+                self.timer_hotkeys.set_bindings(
+                    start_key=self.config.big_screen_timer_start_key,
+                    stop_key=self.config.big_screen_timer_stop_key,
+                )
+                self._save_config_safely()
+                self.update()
+        finally:
+            self._active_capture_dialog = None
+            self._editing_timer_settings = False
+            self.timer_hotkeys.release_all()
 
     def _on_edit_info_text(self) -> None:
         """情報パネルの自由記入欄を編集するダイアログを開く。"""
@@ -1019,6 +1065,9 @@ class KeyOverlayWindow(QWidget):
             big_dev_menu.addAction(act_dev)
             self._big_dev_actions[dev_key] = act_dev
         big_dev_menu.addSeparator()
+        act_edit_timer_keys = QAction("待機タイマーのボタン設定を編集...", self)
+        act_edit_timer_keys.triggered.connect(self._on_open_timer_settings_dialog)
+        big_dev_menu.addAction(act_edit_timer_keys)
         act_edit_info_text = QAction("情報パネルの自由記入欄を編集...", self)
         act_edit_info_text.triggered.connect(self._on_edit_info_text)
         big_dev_menu.addAction(act_edit_info_text)
@@ -1424,9 +1473,32 @@ class KeyOverlayWindow(QWidget):
                 ev = self._event_queue.get_nowait()
             except queue.Empty:
                 break
+            if (
+                self._active_capture_dialog is not None
+                and ev.device_type == DeviceType.GAMEPAD
+                and ev.action in (InputAction.PRESS, InputAction.RELEASE)
+            ):
+                gp_token = gamepad_code_to_token(ev.code)
+                if gp_token:
+                    if ev.action == InputAction.PRESS:
+                        self._active_capture_dialog.handle_token_press(gp_token)
+                    else:
+                        self._active_capture_dialog.handle_token_release(gp_token)
+                    continue
             if recording_paused:
                 # 対象外アプリがアクティブな間はパスワード・チャット保護のため一切記録しない
                 continue
+            if not self._editing_timer_settings:
+                timer_action = self.timer_hotkeys.process_event(ev)
+                if self.config.big_screen_mode and self.config.big_screen_show_timer:
+                    if timer_action == "start":
+                        self.wait_timer.start_or_restart(now)
+                        self._last_wait_timer_tenth = 0
+                        changed = True
+                    elif timer_action == "stop":
+                        self.wait_timer.stop(now)
+                        self._last_wait_timer_tenth = -1
+                        changed = True
             if self.visualizer_state.process_event(ev):
                 changed = True
             if ev.action != InputAction.AXIS:
@@ -1540,8 +1612,16 @@ class KeyOverlayWindow(QWidget):
             return
         if self.config.big_screen_mode:
             pos = event.position().toPoint()
-            if self._hit_test_big_screen_panel(pos) == "info":
+            hit = self._hit_test_big_screen_panel(pos)
+            if hit == "info":
                 self._on_edit_info_text()
+                return
+            if (
+                hit == "timer"
+                and not self._timer_start_rect.contains(pos)
+                and not self._timer_stop_rect.contains(pos)
+            ):
+                self._on_open_timer_settings_dialog()
                 return
         super().mouseDoubleClickEvent(event)
 
@@ -1592,6 +1672,9 @@ class KeyOverlayWindow(QWidget):
                 if btn_rect.contains(pos):
                     self._toggle_big_screen_device_visibility(dev_key)
                     return
+            if self.config.big_screen_mode and self._timer_edit_rect.contains(pos):
+                self._on_open_timer_settings_dialog()
+                return
             if self.config.big_screen_mode and self._info_edit_rect.contains(pos):
                 self._on_edit_info_text()
                 return
@@ -1820,6 +1903,9 @@ class KeyOverlayWindow(QWidget):
                     hovered = f"viz_{dev_key}"
                     self.setCursor(Qt.CursorShape.PointingHandCursor)
                     break
+            if hovered is None and self.config.big_screen_mode and self._timer_edit_rect.contains(pos):
+                hovered = "timer_edit"
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
             if hovered is None and self.config.big_screen_mode and self._info_edit_rect.contains(pos):
                 hovered = "info_edit"
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2285,7 +2371,12 @@ class KeyOverlayWindow(QWidget):
                     else None
                 )
             )
-            timer_toggle_rect, self._timer_start_rect, self._timer_stop_rect = paint_wait_timer_card(
+            (
+                timer_toggle_rect,
+                timer_edit_rect,
+                self._timer_start_rect,
+                self._timer_stop_rect,
+            ) = paint_wait_timer_card(
                 painter,
                 timer_card_rect,
                 self.wait_timer,
@@ -2293,9 +2384,12 @@ class KeyOverlayWindow(QWidget):
                 is_on=self.config.big_screen_show_timer,
                 edit_mode=(not self._click_through),
                 hovered_toggle=(self._hovered_btn == "viz_timer"),
+                hovered_edit=(self._hovered_btn == "timer_edit"),
                 hovered_device=self._hovered_panel_id,
                 dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
                 hovered_timer_btn=active_timer_hover,
+                start_hotkey=self.config.big_screen_timer_start_key,
+                stop_hotkey=self.config.big_screen_timer_stop_key,
                 paint_buttons=True,
                 opacity=self.config.opacity,
                 font_family=self.config.font_family,
@@ -2303,9 +2397,11 @@ class KeyOverlayWindow(QWidget):
             )
             if timer_toggle_rect is not None:
                 self._viz_toggle_rects["timer"] = timer_toggle_rect
+            self._timer_edit_rect = timer_edit_rect if timer_edit_rect is not None else QRect()
         else:
             self._timer_start_rect = QRect()
             self._timer_stop_rect = QRect()
+            self._timer_edit_rect = QRect()
 
         # --- 大画面モード時: 情報パネル（年月日／時分／自由記入フェード交互表示）を描画 ---
         if self.config.big_screen_mode and "info" in panel_rects:
@@ -2409,6 +2505,7 @@ class KeyOverlayWindow(QWidget):
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
         self._log_layout_reset_rect = QRect()
+        self._timer_edit_rect = QRect()
         self._info_edit_rect = QRect()
         self._hovered_btn = None
         self._hovered_panel_id = None

@@ -34,8 +34,15 @@ def qt_key_to_token(qt_key: int, native_vk: int = 0) -> str:
         0xA5: "RAlt",
         0x5B: "Win",
         0x5C: "RWin",
+        0x13: "Pause",
         0x1C: "変換",
         0x1D: "無変換",
+        0x2C: "PrtSc",
+        0x6A: "Num*",
+        0x6B: "Num+",
+        0x6D: "Num-",
+        0x6E: "Num.",
+        0x6F: "Num/",
     }
     if native_vk in vk_map:
         return vk_map[native_vk]

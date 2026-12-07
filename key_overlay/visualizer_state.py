@@ -13,6 +13,7 @@ import math
 import time
 
 from .models import DeviceType, InputAction, InputEvent, KeyCategory
+from .presets import normalize_combo_key
 
 DEFAULT_FLASH_FADE_SEC = 0.20
 MOUSE_MOTION_DECAY_TAU = 0.09
@@ -693,6 +694,61 @@ class WaitTimerState:
         secs = (tenths % 600) // 10
         tenth = tenths % 10
         return f"{mins:02d}:{secs:02d}.{tenth}"
+
+
+class TimerHotkeyMatcher:
+    """待機タイマーのスタート／ストップ用ホットキー（キーボード・マウス・ゲームパッド・同時押し）判定。"""
+
+    def __init__(self, *, start_key: str = "", stop_key: str = "") -> None:
+        self._start_codes: frozenset[str] = frozenset()
+        self._stop_codes: frozenset[str] = frozenset()
+        self._pressed_codes: set[str] = set()
+        self.set_bindings(start_key=start_key, stop_key=stop_key)
+
+    def set_bindings(self, *, start_key: str, stop_key: str) -> None:
+        self._start_codes = normalize_combo_key(start_key)
+        self._stop_codes = normalize_combo_key(stop_key)
+
+    def release_all(self) -> None:
+        self._pressed_codes.clear()
+
+    def process_event(self, event: InputEvent) -> str | None:
+        """入力イベントを処理し、スタート／ストップ条件を満たした瞬間だけ `'start'` / `'stop'` を返す。"""
+        if event.action == InputAction.AXIS:
+            return None
+
+        code = event.code.strip().upper()
+        if not code:
+            return None
+
+        if event.action == InputAction.RELEASE:
+            self._pressed_codes.discard(code)
+            return None
+
+        if event.action != InputAction.PRESS:
+            return None
+
+        is_wheel = code in ("MOUSE_WHEEL_UP", "MOUSE_WHEEL_DOWN")
+        if is_wheel:
+            active = self._pressed_codes | {code}
+        else:
+            # 押しっぱなし中の OS キーリピートによる多重発火を防止
+            if code in self._pressed_codes:
+                return None
+            self._pressed_codes.add(code)
+            active = self._pressed_codes
+
+        if not self._start_codes and not self._stop_codes:
+            return None
+
+        best_action: str | None = None
+        best_len = 0
+        for action_name, req in (("start", self._start_codes), ("stop", self._stop_codes)):
+            if req and code in req and req.issubset(active):
+                if len(req) > best_len:
+                    best_action = action_name
+                    best_len = len(req)
+        return best_action
 
 
 def compute_big_screen_timer_rect(

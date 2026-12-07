@@ -95,6 +95,8 @@ class OverlayConfig:
     big_screen_show_mouse: bool = True
     big_screen_show_gamepad: bool = True
     big_screen_show_timer: bool = True
+    big_screen_timer_start_key: str = ""
+    big_screen_timer_stop_key: str = ""
     big_screen_show_info: bool = True
     big_screen_info_text: str = ""
     big_screen_panel_positions: dict[str, list[float]] = field(default_factory=dict)
@@ -180,6 +182,8 @@ class OverlayConfig:
         self.big_screen_show_mouse = bool(self.big_screen_show_mouse)
         self.big_screen_show_gamepad = bool(self.big_screen_show_gamepad)
         self.big_screen_show_timer = bool(self.big_screen_show_timer)
+        self.big_screen_timer_start_key = str(self.big_screen_timer_start_key or "").strip()[:64]
+        self.big_screen_timer_stop_key = str(self.big_screen_timer_stop_key or "").strip()[:64]
         self.big_screen_show_info = bool(self.big_screen_show_info)
         self.big_screen_info_text = str(self.big_screen_info_text or "").strip()[:120]
         cleaned_positions: dict[str, list[float]] = {}

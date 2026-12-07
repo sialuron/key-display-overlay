@@ -68,6 +68,28 @@ _HUMAN_KEY_ALIASES: dict[str, str] = {
     "DEL": "KEY_DEL",
     "DELETE": "KEY_DEL",
     "INS": "KEY_INS",
+    "HOME": "KEY_HOME",
+    "END": "KEY_END",
+    "PGUP": "KEY_PGUP",
+    "PAGEUP": "KEY_PGUP",
+    "PGDN": "KEY_PGDN",
+    "PAGEDOWN": "KEY_PGDN",
+    "PRTSC": "KEY_PRTSC",
+    "PRINTSCREEN": "KEY_PRTSC",
+    "PAUSE": "KEY_PAUSE",
+    "↑": "KEY_UP",
+    "↓": "KEY_DOWN",
+    "←": "KEY_LEFT",
+    "→": "KEY_RIGHT",
+    "UP": "KEY_UP",
+    "DOWN": "KEY_DOWN",
+    "NUM*": "KEY_NUM_MUL",
+    "NUM+": "KEY_NUM_ADD",
+    "NUM-": "KEY_NUM_SUB",
+    "NUM.": "KEY_NUM_DOT",
+    "NUM/": "KEY_NUM_DIV",
+    "NUMENTER": "KEY_NUMENTER",
+    "NUMLK": "KEY_NUMLOCK",
     "CAPS": "KEY_CAPSLOCK",
     "CAPSLOCK": "KEY_CAPSLOCK",
     "WIN": "KEY_LWIN",
@@ -91,6 +113,30 @@ _HUMAN_KEY_ALIASES: dict[str, str] = {
     "D←": "GP_DPAD_LEFT",
     "D→": "GP_DPAD_RIGHT",
 }
+
+_GAMEPAD_CODE_TO_HUMAN: dict[str, str] = {
+    "GP_A": "PadA",
+    "GP_B": "PadB",
+    "GP_X": "PadX",
+    "GP_Y": "PadY",
+    "GP_LB": "LB",
+    "GP_RB": "RB",
+    "GP_LT": "LT",
+    "GP_RT": "RT",
+    "GP_LS": "L3",
+    "GP_RS": "R3",
+    "GP_BACK": "View",
+    "GP_START": "Menu",
+    "GP_DPAD_UP": "D↑",
+    "GP_DPAD_DOWN": "D↓",
+    "GP_DPAD_LEFT": "D←",
+    "GP_DPAD_RIGHT": "D→",
+}
+
+
+def gamepad_code_to_token(code: str) -> str:
+    """XInput ゲームパッドの内部コード (`GP_A` 等) を人間向け入力トークン (`PadA` 等) へ変換する。"""
+    return _GAMEPAD_CODE_TO_HUMAN.get(code.strip().upper(), "")
 
 
 def normalize_key_token(token: str) -> str:
