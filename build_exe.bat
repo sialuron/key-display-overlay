@@ -31,11 +31,11 @@ if errorlevel 1 (
 for /f "delims=" %%v in ('python -c "import key_overlay; print(key_overlay.__version__)"') do set APP_VER=%%v
 set DIST_APP_DIR=dist\NGSKeyDisplayOverlay_v%APP_VER%
 
+copy /Y "LICENSE" "%DIST_APP_DIR%\" >nul
 copy /Y "THIRD_PARTY_NOTICES.md" "%DIST_APP_DIR%\" >nul
 copy /Y "README.md" "%DIST_APP_DIR%\" >nul
 copy /Y "使い方説明書.md" "%DIST_APP_DIR%\" >nul
 copy /Y "使い方説明書.pdf" "%DIST_APP_DIR%\" >nul
-if exist "LICENSE" copy /Y "LICENSE" "%DIST_APP_DIR%\" >nul
 xcopy /E /I /Y "licenses" "%DIST_APP_DIR%\licenses" >nul
 xcopy /E /I /Y "presets" "%DIST_APP_DIR%\presets" >nul
 

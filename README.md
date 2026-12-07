@@ -219,8 +219,12 @@ python -m unittest discover -s key_overlay/tests -v
 
 ---
 
-## 免責事項・商標・サードパーティライセンス
+## ライセンス・免責事項・商標表記
 
+- **本ソフトウェアのライセンス（MIT License）**:
+  - 本リポジトリのアプリケーションソースコードは **[MIT License](./LICENSE)** の下で公開されています（`Copyright (c) 2026 sialuron`）。
+- **同梱サードパーティ・オープンソースライセンス**:
+  - Windows 配布パッケージに同梱される外部ランタイム（`PySide6` / `Qt 6`：`LGPLv3`、`Python`：`PSF License v2`、`OpenSSL`：`Apache-2.0`、`libffi`：`MIT` 等）には、それぞれのライセンスが適用されます。著作権表示およびライセンス全文は [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) および [`licenses/`](./licenses/) ディレクトリをご参照ください。
 - **非公式ツール・商標に関する表記**:
   - 本ソフトウェアは個人制作の非公式外部ツールであり、**株式会社セガ（SEGA Corporation）およびその関連会社とは一切関係ありません**（公認・監修・提携等を受けたものではありません）。
   - 本ソフトウェアにはゲーム本体の画像・アイコン・フォント・音声・内部データ等の著作物は一切含まれていません。
@@ -228,5 +232,3 @@ python -m unittest discover -s key_overlay/tests -v
 - **アンチチート・利用規約に関する注意**:
   - 本ツールは **ゲームプロセスへの非介入・読み取り専用** に徹していますが、運営公式のツールではないため規約上の問題がゼロであることを保証するものではありません。ご利用は自己責任でお願いします。
   - PSO2:NGS が管理者権限で起動している環境では、Windows の仕様（UIPI）により通常権限のアプリから Raw Input を受け取れないため、EXE 版は管理者権限（UAC）で起動します。
-- **サードパーティ・オープンソースライセンス**:
-  - Windows 配布パッケージに同梱される `PySide6` / `Qt 6`（`LGPLv3`）、`Python` ランタイム（`PSF License v2`）、`OpenSSL`（`Apache-2.0`）、`libffi`（`MIT`）等の著作権表示およびライセンス全文は、[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) および [`licenses/`](./licenses/) ディレクトリをご参照ください。
