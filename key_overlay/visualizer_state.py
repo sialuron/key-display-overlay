@@ -1016,3 +1016,26 @@ def resolve_big_screen_panel_rects(
             rects[panel_id] = (cx, cy, dw, dh)
 
     return rects
+
+
+def compute_floating_bar_geometry(
+    overlay_x: int,
+    overlay_y: int,
+    overlay_w: int,
+    *,
+    minimized: bool,
+    full_width: int,
+    minimized_width: int,
+    height: int,
+    margin: int = 8,
+) -> tuple[int, int, int, int]:
+    """オーバーレイ右上のフローティング操作バー矩形 `(x, y, w, h)` を計算する。
+
+    最小化 ON/OFF を切り替えても右端・上端の位置が一致するため、
+    最小化ボタンを押した同じカーソル位置からワンタッチで最大化（復元）できる。
+    """
+    bar_w = max(24, int(minimized_width if minimized else full_width))
+    bar_h = max(18, int(height))
+    bar_x = int(overlay_x) + int(overlay_w) - bar_w - int(margin)
+    bar_y = int(overlay_y) + int(margin)
+    return (bar_x, bar_y, bar_w, bar_h)

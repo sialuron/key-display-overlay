@@ -20,6 +20,7 @@ from key_overlay.visualizer_state import (
     compute_big_screen_info_rect,
     compute_big_screen_log_rect,
     compute_big_screen_timer_rect,
+    compute_floating_bar_geometry,
     compute_visualizer_dock_rects,
     evaluate_info_ticker_frame,
     format_hour_minute,
@@ -684,6 +685,38 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         matcher.release_all()
         matcher.set_bindings(start_key="", stop_key="")
         self.assertIsNone(matcher.process_event(_ev(DeviceType.KEYBOARD, "KEY_F9", InputAction.PRESS)))
+
+    def test_floating_bar_minimize_preserves_top_right_anchor(self) -> None:
+        for ox, oy, ow in ((0, 0, 1920), (1920, 0, 2560), (120, 80, 400)):
+            nx, ny, nw, nh = compute_floating_bar_geometry(
+                ox,
+                oy,
+                ow,
+                minimized=False,
+                full_width=238,
+                minimized_width=68,
+                height=28,
+                margin=8,
+            )
+            mx, my, mw, mh = compute_floating_bar_geometry(
+                ox,
+                oy,
+                ow,
+                minimized=True,
+                full_width=238,
+                minimized_width=68,
+                height=28,
+                margin=8,
+            )
+            self.assertEqual((nw, nh), (238, 28))
+            self.assertEqual((mw, mh), (68, 28))
+            # 最小化前後で右端・上端が完全一致し、最小化ボタン位置が最大化ボタン領域内に収まること
+            self.assertEqual(nx + nw, mx + mw)
+            self.assertEqual(nx + nw, ox + ow - 8)
+            self.assertEqual(ny, my)
+            self.assertEqual(ny, oy + 8)
+            min_btn_left = nx + nw - 30
+            self.assertGreaterEqual(min_btn_left, mx)
 
 
 if __name__ == "__main__":

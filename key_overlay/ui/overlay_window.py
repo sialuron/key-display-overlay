@@ -65,6 +65,7 @@ from ..visualizer_state import (
     compute_big_screen_edit_panel_rect,
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
+    compute_floating_bar_geometry,
     evaluate_info_ticker_frame,
     resolve_big_screen_panel_rects,
     snap_panel_rect,
@@ -90,9 +91,11 @@ from .streamer_dialog import StreamerModeDialog
 from .timer_dialog import TimerSettingsDialog
 
 _RESIZE_HANDLE_SIZE = 18
-_BIG_SCREEN_BTN_WIDTH = 68
-_STREAMER_BTN_WIDTH = 68
-_LOCK_BTN_WIDTH = 72
+_BIG_SCREEN_BTN_WIDTH = 64
+_STREAMER_BTN_WIDTH = 64
+_LOCK_BTN_WIDTH = 68
+_MINIMIZE_BTN_WIDTH = 30
+_RESTORE_BTN_WIDTH = 68
 _FLOATING_INNER_GAP = 4
 _FLOATING_BAR_WIDTH = (
     _BIG_SCREEN_BTN_WIDTH
@@ -100,6 +103,8 @@ _FLOATING_BAR_WIDTH = (
     + _STREAMER_BTN_WIDTH
     + _FLOATING_INNER_GAP
     + _LOCK_BTN_WIDTH
+    + _FLOATING_INNER_GAP
+    + _MINIMIZE_BTN_WIDTH
 )
 _LOCK_BTN_HEIGHT = 28
 _LOCK_BTN_GAP = 6
@@ -138,10 +143,11 @@ def _create_theme_swatch_icon(swatch_hex: str) -> QIcon:
 
 
 class LockToggleOverlayButton(QWidget):
-    """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋配信者モード＋ロック切替）。
+    """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋配信＋ロック＋最小化/最大化）。
 
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
+    最小化時はツール本体を隠し、右上の「最大化」ボタンだけを残してワンタッチで復元できる。
     """
 
     def __init__(
@@ -152,6 +158,7 @@ class LockToggleOverlayButton(QWidget):
         on_toggle: Callable[[], None],
         on_big_screen_mode: Callable[[], None],
         on_streamer_mode: Callable[[], None],
+        on_toggle_minimize: Callable[[], None],
         on_context_menu: Callable[[QPoint], None],
     ) -> None:
         super().__init__()
@@ -160,11 +167,13 @@ class LockToggleOverlayButton(QWidget):
         self._on_toggle = on_toggle
         self._on_big_screen_mode = on_big_screen_mode
         self._on_streamer_mode = on_streamer_mode
+        self._on_toggle_minimize = on_toggle_minimize
         self._on_context_menu = on_context_menu
         self._locked = True
         self._big_screen = False
         self._streamer_enabled = False
         self._streamer_paused = False
+        self._minimized = False
         self._hovered_part: str | None = None
 
         self._big_screen_rect = QRect(0, 0, _BIG_SCREEN_BTN_WIDTH, _LOCK_BTN_HEIGHT)
@@ -172,6 +181,9 @@ class LockToggleOverlayButton(QWidget):
         self._streamer_rect = QRect(streamer_x, 0, _STREAMER_BTN_WIDTH, _LOCK_BTN_HEIGHT)
         lock_x = streamer_x + _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP
         self._lock_rect = QRect(lock_x, 0, _LOCK_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        minimize_x = lock_x + _LOCK_BTN_WIDTH + _FLOATING_INNER_GAP
+        self._minimize_rect = QRect(minimize_x, 0, _MINIMIZE_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        self._restore_rect = QRect(0, 0, _RESTORE_BTN_WIDTH, _LOCK_BTN_HEIGHT)
 
         self.setWindowTitle("NGS Key Display Floating Controls")
         self.setWindowFlags(
@@ -185,11 +197,18 @@ class LockToggleOverlayButton(QWidget):
         self.setMouseTracking(True)
         self.setFixedSize(_FLOATING_BAR_WIDTH, _LOCK_BTN_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(
-            "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
-            "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
-            "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）"
-        )
+        self._update_tooltip()
+
+    def _update_tooltip(self) -> None:
+        if self._minimized:
+            self.setToolTip("最大化ボタン: クリックでオーバーレイを元の状態へ戻す（右クリックでメニュー）")
+        else:
+            self.setToolTip(
+                "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
+                "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
+                "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）\n"
+                "最小化ボタン（—）: ツール全体を隠して最大化ボタンのみ残す"
+            )
 
     def set_state(
         self,
@@ -198,21 +217,31 @@ class LockToggleOverlayButton(QWidget):
         big_screen: bool,
         streamer_enabled: bool,
         streamer_paused: bool,
+        minimized: bool = False,
         theme: ThemePalette | None = None,
     ) -> None:
         next_theme = theme if theme is not None else self._theme
+        minimized = bool(minimized)
+        minimized_changed = self._minimized != minimized
         changed = (
             self._locked != locked
             or self._big_screen != big_screen
             or self._streamer_enabled != streamer_enabled
             or self._streamer_paused != streamer_paused
+            or minimized_changed
             or self._theme.theme_id != next_theme.theme_id
         )
         self._locked = locked
         self._big_screen = big_screen
         self._streamer_enabled = streamer_enabled
         self._streamer_paused = streamer_paused
+        self._minimized = minimized
         self._theme = next_theme
+        if minimized_changed:
+            self._hovered_part = None
+            target_w = _RESTORE_BTN_WIDTH if minimized else _FLOATING_BAR_WIDTH
+            self.setFixedSize(target_w, _LOCK_BTN_HEIGHT)
+            self._update_tooltip()
         if changed:
             self.update()
 
@@ -228,12 +257,17 @@ class LockToggleOverlayButton(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         part: str | None = None
-        if self._big_screen_rect.contains(pos):
+        if self._minimized:
+            if self._restore_rect.contains(pos):
+                part = "restore"
+        elif self._big_screen_rect.contains(pos):
             part = "big_screen"
         elif self._streamer_rect.contains(pos):
             part = "streamer"
         elif self._lock_rect.contains(pos):
             part = "lock"
+        elif self._minimize_rect.contains(pos):
+            part = "minimize"
         if part != self._hovered_part:
             self._hovered_part = part
             self.update()
@@ -247,12 +281,17 @@ class LockToggleOverlayButton(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         if event.button() == Qt.MouseButton.LeftButton:
-            if self._big_screen_rect.contains(pos):
+            if self._minimized:
+                if self._restore_rect.contains(pos):
+                    self._on_toggle_minimize()
+            elif self._big_screen_rect.contains(pos):
                 self._on_big_screen_mode()
             elif self._streamer_rect.contains(pos):
                 self._on_streamer_mode()
             elif self._lock_rect.contains(pos):
                 self._on_toggle()
+            elif self._minimize_rect.contains(pos):
+                self._on_toggle_minimize()
         elif event.button() == Qt.MouseButton.RightButton:
             self._on_context_menu(event.globalPosition().toPoint())
 
@@ -271,6 +310,47 @@ class LockToggleOverlayButton(QWidget):
         accent_strong = QColor(theme.accent_strong)
         accent_border = QColor(theme.accent)
         on_accent_fg = QColor(theme.text_on_accent)
+
+        # 最小化中: 右上の「最大化」ボタンのみ表示
+        if self._minimized:
+            r_rect = QRectF(self._restore_rect.adjusted(1, 1, -1, -1))
+            r_path = QPainterPath()
+            r_path.addRoundedRect(r_rect, 6, 6)
+            r_hover = self._hovered_part == "restore"
+            if r_hover:
+                r_bg = accent_strong
+                r_border = QColor(theme.accent_soft)
+                r_fg = on_accent_fg
+            else:
+                r_bg = QColor(theme.surface_bg)
+                r_bg.setAlpha(215 if theme.is_light else 185)
+                r_border = accent_border
+                r_fg = QColor(theme.text_primary)
+
+            painter.fillPath(r_path, r_bg)
+            painter.setPen(QPen(r_border, 1.35))
+            painter.drawPath(r_path)
+
+            # 左側に小さな最大化アイコン（□）をベクター描画
+            icon_size = 8.5
+            icon_x = r_rect.left() + 8.0
+            icon_y = r_rect.center().y() - icon_size * 0.5
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(r_fg, 1.5))
+            painter.drawRoundedRect(QRectF(icon_x, icon_y, icon_size, icon_size), 1.5, 1.5)
+            painter.drawLine(
+                QPoint(int(round(icon_x)), int(round(icon_y + 2.0))),
+                QPoint(int(round(icon_x + icon_size)), int(round(icon_y + 2.0))),
+            )
+
+            painter.setPen(r_fg)
+            painter.drawText(
+                QRectF(icon_x + icon_size + 4.0, r_rect.top(), r_rect.width() - icon_size - 14.0, r_rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                "最大化",
+            )
+            painter.end()
+            return
 
         # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能）
         b_rect = QRectF(self._big_screen_rect.adjusted(1, 1, -1, -1))
@@ -299,7 +379,7 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(b_fg)
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, b_label)
 
-        # 2. 中央: 配信者モードボタン（ロック中でも常時クリック可能）
+        # 2. 中央左: 配信者モードボタン（ロック中でも常時クリック可能）
         s_rect = QRectF(self._streamer_rect.adjusted(1, 1, -1, -1))
         s_path = QPainterPath()
         s_path.addRoundedRect(s_rect, 6, 6)
@@ -332,7 +412,7 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(s_fg)
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
-        # 3. 右端: ロック / 解除切替ボタン
+        # 3. 中央右: ロック / 解除切替ボタン
         l_rect = QRectF(self._lock_rect.adjusted(1, 1, -1, -1))
         l_path = QPainterPath()
         l_path.addRoundedRect(l_rect, 6, 6)
@@ -360,6 +440,33 @@ class LockToggleOverlayButton(QWidget):
         painter.drawPath(l_path)
         painter.setPen(text_color)
         painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, label)
+
+        # 4. 一番右上: 最小化ボタン（ツール全体を隠して最大化ボタンだけ残す）
+        m_rect = QRectF(self._minimize_rect.adjusted(1, 1, -1, -1))
+        m_path = QPainterPath()
+        m_path.addRoundedRect(m_rect, 6, 6)
+        m_hover = self._hovered_part == "minimize"
+        if m_hover:
+            m_bg = accent_strong
+            m_border = accent_border
+            m_fg = on_accent_fg
+        else:
+            m_bg = idle_bg
+            m_border = idle_border
+            m_fg = idle_fg
+
+        painter.fillPath(m_path, m_bg)
+        painter.setPen(QPen(m_border, 1.3))
+        painter.drawPath(m_path)
+
+        bar_w = 10.0
+        bar_x = m_rect.center().x() - bar_w * 0.5
+        bar_y = m_rect.center().y() + 2.5
+        painter.setPen(QPen(m_fg, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(
+            QPoint(int(round(bar_x)), int(round(bar_y))),
+            QPoint(int(round(bar_x + bar_w)), int(round(bar_y))),
+        )
         painter.end()
 
 
@@ -503,6 +610,7 @@ class KeyOverlayWindow(QWidget):
         self._event_queue: queue.Queue[InputEvent] = queue.Queue(maxsize=4096)
 
         self._click_through = config.click_through
+        self._minimized = False
         self._applying_big_screen = False
         self._dragging = False
         self._resizing = False
@@ -559,6 +667,7 @@ class KeyOverlayWindow(QWidget):
             on_toggle=self._on_lock_button_clicked,
             on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
+            on_toggle_minimize=self._on_minimize_button_clicked,
             on_context_menu=self._on_lock_button_context_menu,
         )
         self._timer_controls = WaitTimerFloatingControls(
@@ -682,7 +791,8 @@ class KeyOverlayWindow(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
-        self._lock_button.hide()
+        if not self._minimized:
+            self._lock_button.hide()
         self._timer_controls.hide()
 
     def closeEvent(self, event) -> None:  # noqa: N802
@@ -750,6 +860,7 @@ class KeyOverlayWindow(QWidget):
                 self.config.streamer_mode_enabled and self.config.streamer_target_exe
             ),
             streamer_paused=self._is_streamer_recording_paused(),
+            minimized=self._minimized,
             theme=self._theme,
         )
 
@@ -780,7 +891,11 @@ class KeyOverlayWindow(QWidget):
         timer_ctrl = getattr(self, "_timer_controls", None)
         if timer_ctrl is not None and timer_ctrl.isVisible():
             front_hwnds.append(int(timer_ctrl.winId()))
-        back_hwnd = int(self.winId()) if self._click_through and self.isVisible() else None
+        back_hwnd = (
+            int(self.winId())
+            if self._click_through and self.isVisible() and not self._minimized
+            else None
+        )
         keep_window_stack_topmost(front_hwnds, back_hwnd)
 
     def _sync_timer_controls(self, *, show: bool = False) -> None:
@@ -788,7 +903,8 @@ class KeyOverlayWindow(QWidget):
         panel_rects = self._resolve_current_big_screen_panel_rects()
         timer_tuple = panel_rects.get("timer")
         should_show = bool(
-            self._click_through
+            not self._minimized
+            and self._click_through
             and self.config.big_screen_mode
             and self.config.big_screen_show_timer
             and (show or self.isVisible())
@@ -879,16 +995,54 @@ class KeyOverlayWindow(QWidget):
             self.update()
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
-        btn_x = self.x() + self.width() - _FLOATING_BAR_WIDTH - 8
-        btn_y = self.y() + 8
-        self._lock_button.move(btn_x, btn_y)
         self._sync_floating_controls_state()
-        if show or self.isVisible():
+        btn_x, btn_y, _btn_w, _btn_h = compute_floating_bar_geometry(
+            self.x(),
+            self.y(),
+            self.width(),
+            minimized=self._minimized,
+            full_width=_FLOATING_BAR_WIDTH,
+            minimized_width=_RESTORE_BTN_WIDTH,
+            height=_LOCK_BTN_HEIGHT,
+            margin=8,
+        )
+        self._lock_button.move(btn_x, btn_y)
+        if show or self.isVisible() or self._minimized:
             if not self._lock_button.isVisible():
                 self._lock_button.show()
         self._sync_timer_controls(show=show)
-        if show or self.isVisible():
+        if show or self.isVisible() or self._minimized:
             self._refresh_topmost_z_order()
+
+    def _set_minimized(self, minimized: bool) -> None:
+        """ツール全体を隠して右上の最大化ボタンだけ残す最小化状態と通常表示を切り替える。"""
+        minimized = bool(minimized)
+        if minimized == self._minimized:
+            return
+        self._minimized = minimized
+        if hasattr(self, "_act_minimize") and self._act_minimize.isChecked() != minimized:
+            self._act_minimize.setChecked(minimized)
+        if minimized:
+            self._dragging = False
+            self._resizing = False
+            self._dragging_panel_id = None
+            self._resizing_panel_id = None
+            self._panel_resize_edges = ""
+            self._active_snap_guides = []
+            self._hovered_btn = None
+            self._hovered_panel_id = None
+            self._timer_controls.hide()
+            self.hide()
+            self._sync_lock_button(show=True)
+        else:
+            self.show()
+            if not self._click_through:
+                self.raise_()
+            self._sync_lock_button(show=True)
+            self.update()
+
+    def _on_minimize_button_clicked(self) -> None:
+        self._set_minimized(not self._minimized)
 
     def _on_lock_button_clicked(self) -> None:
         next_edit = self._click_through
@@ -1034,6 +1188,12 @@ class KeyOverlayWindow(QWidget):
 
         self._tray_menu = QMenu(self)
         menu = self._tray_menu
+
+        self._act_minimize = QAction("ツールを最小化（右上に最大化ボタンのみ残す）", self)
+        self._act_minimize.setCheckable(True)
+        self._act_minimize.setChecked(self._minimized)
+        self._act_minimize.triggered.connect(self._set_minimized)
+        menu.addAction(self._act_minimize)
 
         self._act_edit_mode = QAction("配置調整モード（ドラッグ移動・リサイズ）", self)
         self._act_edit_mode.setCheckable(True)
@@ -1340,11 +1500,16 @@ class KeyOverlayWindow(QWidget):
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
+            if self._minimized:
+                self._set_minimized(False)
+                return
             next_edit = self._click_through
             self._act_edit_mode.setChecked(next_edit)
             self._on_toggle_edit_mode(next_edit)
 
     def _on_toggle_edit_mode(self, edit_mode: bool) -> None:
+        if edit_mode and self._minimized:
+            self._set_minimized(False)
         self._click_through = not edit_mode
         self.config.click_through = self._click_through
         self._apply_click_through_style()
@@ -1357,10 +1522,11 @@ class KeyOverlayWindow(QWidget):
             self._active_snap_guides = []
             self.unsetCursor()
             self._save_geometry_and_config()
-        else:
+        elif not self._minimized:
             self.raise_()
         self._sync_lock_button()
-        self.update()
+        if not self._minimized:
+            self.update()
 
     def _on_toggle_wasd_direction(self, checked: bool) -> None:
         self.config.wasd_as_direction = checked
@@ -1588,7 +1754,7 @@ class KeyOverlayWindow(QWidget):
                 self._last_info_signature = info_sig
                 info_ticked = True
 
-        if (
+        if not self._minimized and (
             changed
             or has_active_hold
             or anim_active
