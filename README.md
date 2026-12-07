@@ -25,9 +25,9 @@
 
 ---
 
-## Windows EXE 版の使い方（Python 不要・試作版 `v0.0.8`）
+## Windows EXE 版の使い方（Python 不要・試作版 `v0.0.9`）
 
-フォルダ配布形式（`NGSKeyDisplayOverlay_v0.0.8-win64.zip`）を解凍して **`NGSKeyDisplayOverlay_v0.0.8.exe`** から利用できます。
+フォルダ配布形式（`NGSKeyDisplayOverlay_v0.0.9-win64.zip`）を解凍して **`NGSKeyDisplayOverlay_v0.0.9.exe`** から利用できます。
 
 - **黒いコンソール窓なし**で起動
 - **管理者権限（UAC）を自動で要求**（PSO2:NGS フォーカス中の Raw Input 受信にそのまま対応）
@@ -38,18 +38,18 @@
 
 1. ZIP を解凍し、展開されたフォルダごと任意の場所に置きます（※`_internal` フォルダ等とセットで動作するため、`.exe` 単体だけ別場所へ移動しないでください）。
 2. PSO2:NGS の画面設定を **「仮想フルスクリーン」**（またはウィンドウ）にします。
-3. **`NGSKeyDisplayOverlay_v0.0.8.exe`** をダブルクリックして起動します。
+3. **`NGSKeyDisplayOverlay_v0.0.9.exe`** をダブルクリックして起動します。
    - **「Windows によって PC が保護されました」と表示された場合**: 試作・未署名アプリのため初回のみ表示されます。「**詳細情報**」→「**実行**」を押すか、`.exe`（または解凍前の `.zip`）を右クリック → **プロパティ** → 下部の「**許可する**」にチェックを入れて OK を押してください。
    - 管理者権限（UAC）の確認画面が表示されたら「**はい**」を選択してください。
 
 ### 入手方法 A: GitHub Actions から自動ビルド済み EXE をダウンロード
 
 1. GitHub リポジトリの **「Actions」** タブ → **「Build Windows EXE」** の最新実行を開く
-2. 下部の **Artifacts** から **`NGSKeyDisplayOverlay_v0.0.8-win64`** をダウンロードして解凍
+2. 下部の **Artifacts** から **`NGSKeyDisplayOverlay_v0.0.9-win64`** をダウンロードして解凍
 
 ### 入手方法 B: 手元の Windows PC で自分で EXE をビルドする
 
-リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、テスト実行から `dist\NGSKeyDisplayOverlay_v0.0.8\` フォルダ一式の生成まで自動完了します。
+リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、テスト実行から `dist\NGSKeyDisplayOverlay_v0.0.9\` フォルダ一式の生成まで自動完了します。
 
 ---
 
