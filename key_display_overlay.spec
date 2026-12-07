@@ -53,7 +53,7 @@ try:
                             StringStruct("CompanyName", "sialuron"),
                             StringStruct(
                                 "FileDescription",
-                                "NGS Key Display Overlay (PSO2:NGS Command History & Input Visualizer)",
+                                "NGS Key Display Overlay (Unofficial Input & Command History Visualizer)",
                             ),
                             StringStruct("FileVersion", ver_str),
                             StringStruct("InternalName", exe_name),

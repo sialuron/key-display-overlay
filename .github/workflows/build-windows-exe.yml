@@ -108,7 +108,24 @@ jobs:
           Copy-Item "使い方説明書.pdf" "$pkgDir\"
           Copy-Item "使い方説明書.md" "$pkgDir\"
           Copy-Item "README.md" "$pkgDir\"
+          Copy-Item "THIRD_PARTY_NOTICES.md" "$pkgDir\"
+          Copy-Item -Recurse -Force "licenses" "$pkgDir\licenses"
+          if (Test-Path "LICENSE") {
+            Copy-Item "LICENSE" "$pkgDir\"
+          }
           Copy-Item -Recurse -Force "presets" "$pkgDir\presets"
+          $requiredLegalFiles = @(
+            "$pkgDir\THIRD_PARTY_NOTICES.md",
+            "$pkgDir\licenses\LGPL-3.0.txt",
+            "$pkgDir\licenses\GPL-3.0.txt",
+            "$pkgDir\licenses\PSF-2.0.txt",
+            "$pkgDir\licenses\Apache-2.0.txt"
+          )
+          foreach ($lf in $requiredLegalFiles) {
+            if (-not (Test-Path $lf)) {
+              throw "Required license/notice file missing from package: $lf"
+            }
+          }
           Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipName -Force
 
       - name: Upload EXE artifact
