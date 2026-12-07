@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - experiment/no-uac-admin
     tags:
       - "v*"
   workflow_dispatch:

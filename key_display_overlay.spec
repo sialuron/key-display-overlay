@@ -159,7 +159,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    uac_admin=True,     # PSO2:NGS (管理者権限) 上で Raw Input を受信するため自動昇格
+    uac_admin=False,    # 検証用: 管理者権限を要求せず通常ユーザー権限 (asInvoker) で起動
     icon=str(icon_path) if icon_path.exists() else None,
     version=version_info,
 )
