@@ -44,6 +44,57 @@ jobs:
       - name: Build Windows EXE folder (PyInstaller --onedir)
         run: pyinstaller --clean --noconfirm key_display_overlay.spec
 
+      - name: Verify bundled Qt binaries (no GPL-only or unused modules)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $internalDir = "dist\NGSKeyDisplayOverlay_v$ver\_internal"
+          if (-not (Test-Path $internalDir)) {
+            throw "Expected _internal directory not found: $internalDir"
+          }
+          $forbiddenPatterns = @(
+            "Qt6VirtualKeyboard*.dll",
+            "qtvirtualkeyboard*.dll",
+            "Qt6Charts*.dll",
+            "Qt6DataVisualization*.dll",
+            "Qt6WaylandCompositor*.dll",
+            "Qt6Qml*.dll",
+            "Qt6Quick*.dll",
+            "Qt6Pdf*.dll",
+            "Qt6Svg*.dll",
+            "Qt6OpenGL*.dll",
+            "Qt6Network*.dll",
+            "opengl32sw.dll",
+            "qpdf.dll",
+            "qsvg*.dll",
+            "qtuiotouchplugin.dll"
+          )
+          $foundForbidden = @()
+          foreach ($pat in $forbiddenPatterns) {
+            $matches = Get-ChildItem -Path $internalDir -Recurse -Filter $pat -ErrorAction SilentlyContinue
+            if ($matches) {
+              $foundForbidden += ($matches | ForEach-Object { $_.FullName })
+            }
+          }
+          if ($foundForbidden.Count -gt 0) {
+            Write-Error ("Forbidden GPL-only or unused binaries detected:`n" + ($foundForbidden -join "`n"))
+            exit 1
+          }
+          $requiredFiles = @(
+            "$internalDir\PySide6\Qt6Core.dll",
+            "$internalDir\PySide6\Qt6Gui.dll",
+            "$internalDir\PySide6\Qt6Widgets.dll",
+            "$internalDir\PySide6\plugins\platforms\qwindows.dll",
+            "$internalDir\PySide6\plugins\styles\qmodernwindowsstyle.dll",
+            "$internalDir\PySide6\plugins\imageformats\qico.dll"
+          )
+          foreach ($req in $requiredFiles) {
+            if (-not (Test-Path $req)) {
+              throw "Required LGPLv3 runtime file missing: $req"
+            }
+          }
+          Write-Host "Verified: zero GPL-only/unused Qt binaries; all required LGPLv3 files present."
+
       - name: Package release archive
         shell: pwsh
         run: |

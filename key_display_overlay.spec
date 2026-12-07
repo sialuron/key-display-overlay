@@ -3,8 +3,12 @@
 
 from pathlib import Path
 import re
+import sys
 
 project_root = Path(SPECPATH)
+sys.path.insert(0, str(project_root))
+from key_overlay.packaging_filter import filter_pyinstaller_toc  # noqa: E402
+
 init_text = (project_root / "key_overlay" / "__init__.py").read_text(encoding="utf-8")
 ver_match = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
 app_version = ver_match.group(1) if ver_match else "0.0.1"
@@ -81,6 +85,7 @@ excluded_modules = [
     "PySide6.QtDesigner",
     "PySide6.QtGraphs",
     "PySide6.QtHelp",
+    "PySide6.QtHttpServer",
     "PySide6.QtLocation",
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
@@ -96,7 +101,9 @@ excluded_modules = [
     "PySide6.QtQml",
     "PySide6.QtQuick",
     "PySide6.QtQuick3D",
+    "PySide6.QtQuick3DPhysics",
     "PySide6.QtQuickControls2",
+    "PySide6.QtQuickTimeline",
     "PySide6.QtQuickWidgets",
     "PySide6.QtRemoteObjects",
     "PySide6.QtScxml",
@@ -111,6 +118,8 @@ excluded_modules = [
     "PySide6.QtTest",
     "PySide6.QtTextToSpeech",
     "PySide6.QtUiTools",
+    "PySide6.QtVirtualKeyboard",
+    "PySide6.QtWaylandCompositor",
     "PySide6.QtWebChannel",
     "PySide6.QtWebEngineCore",
     "PySide6.QtWebEngineQuick",
@@ -141,6 +150,11 @@ a = Analysis(
     optimize=0,
 )
 
+# PyInstaller の Qt プラグイン自動収集フック経由で混入する未使用バイナリ・
+# GPLv3 専用モジュール (Qt6VirtualKeyboard 等) を除外し、LGPLv3 の必須構成のみを残す
+filtered_binaries = filter_pyinstaller_toc(a.binaries)
+filtered_datas = filter_pyinstaller_toc(a.datas)
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -166,8 +180,8 @@ exe = EXE(
 
 coll = COLLECT(
     exe,
-    a.binaries,
-    a.datas,
+    filtered_binaries,
+    filtered_datas,
     strip=False,
     upx=False,
     upx_exclude=[],
