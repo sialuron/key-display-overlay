@@ -141,6 +141,28 @@ class TestPaletteOcr(unittest.TestCase):
         self.assertFalse(is_back_from_true)
         self.assertFalse(is_back_from_false)
 
+    def test_compact_header_only_roi_color_and_digit(self) -> None:
+        # 番号と番号の周囲のみのコンパクト監視枠（64x22）で、表(紺)⇔裏(オレンジ)と中央数字 1〜6 を検証
+        w, h = 64, 22
+        for is_back_bg, bg in ((False, (34, 43, 62)), (True, (105, 73, 50))):
+            for digit in range(1, 7):
+                buf, stride = _make_solid_rgb(w, h, bg)
+                rows = _DIGIT_TEMPLATES_RAW[digit][0]
+                ox = (w - 10) // 2
+                oy = (h - 14) // 2
+                for ry, row in enumerate(rows):
+                    for rx, ch in enumerate(row):
+                        if ch == "#":
+                            off = (oy + ry) * stride + (ox + rx) * 3
+                            buf[off : off + 3] = bytes((246, 246, 246))
+                # 裏状態からでも表背景なら確実に False へ戻り、表状態からでも裏背景なら True になる
+                det_from_true, _ = detect_back_palette_orange(buf, w, h, bytes_per_line=stride, currently_back=True)
+                det_from_false, _ = detect_back_palette_orange(buf, w, h, bytes_per_line=stride, currently_back=False)
+                self.assertEqual(det_from_true, is_back_bg)
+                self.assertEqual(det_from_false, is_back_bg)
+                d, conf = recognize_weapon_digit(buf, w, h, bytes_per_line=stride)
+                self.assertEqual(d, digit, f"compact header bg={bg} expected={digit} got={d} conf={conf:.3f}")
+
     def test_recognize_weapon_digits_1_to_6_on_front_and_back_backgrounds(self) -> None:
         backgrounds = [
             (195, 110, 42),  # 裏パレット（オレンジ系）

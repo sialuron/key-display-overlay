@@ -1208,7 +1208,7 @@ class KeyOverlayWindow(QWidget):
             custom_positions=self.config.big_screen_panel_positions,
             custom_sizes=self.config.big_screen_panel_sizes,
         )
-        if rw < 24 or rh < 18:
+        if rw < 14 or rh < 10:
             return False
 
         try:
@@ -1219,7 +1219,7 @@ class KeyOverlayWindow(QWidget):
             return False
 
         img = pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
-        if img.isNull() or img.width() < 24 or img.height() < 18:
+        if img.isNull() or img.width() < 14 or img.height() < 10:
             return False
 
         prev_back = self.palette_ocr.is_back_palette
@@ -2044,17 +2044,21 @@ class KeyOverlayWindow(QWidget):
             qrect = QRect(rx, ry, rw, rh)
             if not qrect.contains(pos):
                 continue
+            e_pad_x = min(edge_pad, max(3, rw // 6))
+            e_pad_y = min(edge_pad, max(3, rh // 5))
+            c_pad_x = min(corner_pad, max(6, rw // 4))
+            c_pad_y = min(corner_pad, max(6, rh // 3))
             # 右下グリップは広めにヒットさせて直感的にリサイズしやすくする
-            if pos.x() >= rx + rw - corner_pad and pos.y() >= ry + rh - corner_pad:
+            if pos.x() >= rx + rw - c_pad_x and pos.y() >= ry + rh - c_pad_y:
                 return (pid, "rb")
             edges = ""
-            if pos.x() <= rx + edge_pad:
+            if pos.x() <= rx + e_pad_x:
                 edges += "l"
-            elif pos.x() >= rx + rw - edge_pad:
+            elif pos.x() >= rx + rw - e_pad_x:
                 edges += "r"
-            if pos.y() <= ry + edge_pad:
+            if pos.y() <= ry + e_pad_y:
                 edges += "t"
-            elif pos.y() >= ry + rh - edge_pad:
+            elif pos.y() >= ry + rh - e_pad_y:
                 edges += "b"
             if edges:
                 return (pid, edges)

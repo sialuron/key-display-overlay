@@ -526,7 +526,7 @@ BIG_SCREEN_PANEL_MIN_SIZES: dict[str, tuple[int, int]] = {
     "gamepad": (120, 88),
     "timer": (136, 56),
     "info": (124, 54),
-    "ocr_palette": (80, 44),
+    "ocr_palette": (44, 18),
     "horizontal_log": (220, 86),
     "vertical_log": (260, 220),
 }
@@ -650,20 +650,21 @@ def compute_big_screen_ocr_palette_rect(
     screen_w: int,
     screen_h: int,
 ) -> tuple[int, int, int, int]:
-    """武器パレット OCR 監視枠（色判定＋武器番号 1〜6 認識）の既定矩形 `(x, y, w, h)` を計算する。
+    """武器パレット OCR 監視枠（番号＋番号周囲の色判定）の既定矩形 `(x, y, w, h)` を計算する。
 
-    PSO2:NGS 下部中央の武器パレット枠（x≈44.3%〜57.0%, y≈87.3%〜99.0%）に初期配置する。
+    PSO2:NGS 下部中央の武器パレット左上・武器番号ヘッダ帯（`— 1 —` の周囲のみ: x≈45.3%, y≈88.5%, w≈4.8%, h≈2.8%）
+    に初期配置し、PA アイコンの色に影響されずに表／裏パレットと武器番号（1〜6）を安定判定する。
     """
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
 
-    x = int(round(safe_w * 0.443))
-    w = max(80, int(round(safe_w * 0.127)))
+    x = int(round(safe_w * 0.453))
+    w = max(44, int(round(safe_w * 0.038)))
     if x + w > safe_w - 4:
         x = max(4, safe_w - 4 - w)
 
-    y = int(round(safe_h * 0.873))
-    h = max(44, min(240, int(round(safe_h * 0.117))))
+    y = int(round(safe_h * 0.882))
+    h = max(18, min(140, int(round(safe_h * 0.024))))
     if y + h > safe_h - 4:
         y = max(4, safe_h - 4 - h)
 
@@ -681,7 +682,7 @@ def resolve_ocr_palette_screen_rect(
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
     dx, dy, dw, dh = compute_big_screen_ocr_palette_rect(safe_w, safe_h)
-    min_w, min_h = BIG_SCREEN_PANEL_MIN_SIZES.get("ocr_palette", (80, 44))
+    min_w, min_h = BIG_SCREEN_PANEL_MIN_SIZES.get("ocr_palette", (44, 18))
 
     if custom_sizes:
         dims = custom_sizes.get("ocr_palette")

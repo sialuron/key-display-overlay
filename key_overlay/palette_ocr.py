@@ -297,6 +297,11 @@ class PaletteOcrResult:
     digit_confidence: float
 
 
+def _is_compact_header_roi(width: int, height: int) -> bool:
+    """監視枠が「番号とその周囲のみ」のコンパクトなヘッダ帯かどうかを判定する。"""
+    return height <= 56 or (height > 0 and (width / height) >= 1.85)
+
+
 def detect_back_palette_orange(
     rgb_bytes: bytes | bytearray | memoryview,
     width: int,
@@ -307,10 +312,11 @@ def detect_back_palette_orange(
     enter_threshold: float = 0.34,
     exit_threshold: float = 0.22,
 ) -> tuple[bool, float]:
-    """ROI 内のオレンジ系統 vs 表パレット系統（紺・スレート青灰）から裏パレット状態（True=裏 / False=表）を判定する。
+    """ROI 内の番号周囲の背景色（オレンジ系統 vs 表パレット紺・青灰系統）から裏パレット状態を判定する。
 
-    中央の PA アイコン自体が赤・オレンジ系統であっても、パレット背景枠（上部ヘッダ・下部操作帯・外周枠）が
-    表パレット特有の紺・スレート青灰系統であれば確実に表パレットへ戻ったと判定する。
+    - 番号と番号の周囲のみのコンパクト枠では、白文字ピクセルと外周の編集枠線を除いた背景全体から
+      オレンジ（裏）と紺・青灰（表）を直接比較して高速・高精度に判定する。
+    - 大きめの枠で指定された場合も、PA アイコンの色に影響されにくい外周枠重視で判定する。
     """
     if width <= 4 or height <= 4:
         return (currently_back, 0.0)
@@ -318,9 +324,9 @@ def detect_back_palette_orange(
     if len(rgb_bytes) < stride * (height - 1) + width * 3:
         return (currently_back, 0.0)
 
-    # 外周 4% を除いてサンプリング（枠線や背景の滲みを避ける）
-    mx = max(1, int(width * 0.04))
-    my = max(1, int(height * 0.04))
+    # 編集モード時の外枠線（2px 程度）を避けて内側をサンプリング
+    mx = min(max(2, int(width * 0.06)), max(1, (width - 2) // 2))
+    my = min(max(2, int(height * 0.08)), max(1, (height - 2) // 2))
     x0, x1 = mx, max(mx + 1, width - mx)
     y0, y1 = my, max(my + 1, height - my)
 
@@ -328,7 +334,9 @@ def detect_back_palette_orange(
     step_x = max(1, (x1 - x0) // 64)
     step_y = max(1, (y1 - y0) // 36)
 
-    # パレット枠領域（上部ヘッダ 25%・下部操作帯 26%・左右外枠 12%）は PA アイコン色に影響されにくい
+    compact = _is_compact_header_roi(width, height)
+
+    # 大枠時のパレット外周領域（上部ヘッダ 25%・下部操作帯 26%・左右外枠 12%）
     frame_top_y = y0 + int((y1 - y0) * 0.25)
     frame_bot_y = y0 + int((y1 - y0) * 0.74)
     frame_left_x = x0 + int((x1 - x0) * 0.12)
@@ -336,40 +344,47 @@ def detect_back_palette_orange(
 
     orange = 0
     cool = 0
-    total = 0
+    bg_total = 0
     frame_orange = 0
     frame_cool = 0
     frame_total = 0
 
     for y in range(y0, y1, step_y):
         row_off = y * stride
-        y_in_frame = (y < frame_top_y) or (y >= frame_bot_y)
+        y_in_frame = compact or (y < frame_top_y) or (y >= frame_bot_y)
         for x in range(x0, x1, step_x):
             off = row_off + x * 3
             r = rgb_bytes[off]
             g = rgb_bytes[off + 1]
             b = rgb_bytes[off + 2]
+
+            # 白色の武器番号や高輝度無彩色テキスト自体は背景色判定から除外する
+            cmax = max(r, g, b)
+            cmin = min(r, g, b)
+            if cmax >= 175 and (cmax - cmin) <= int(cmax * 0.24):
+                continue
+
             in_frame = y_in_frame or (x < frame_left_x) or (x >= frame_right_x)
-            total += 1
+            bg_total += 1
             if in_frame:
                 frame_total += 1
 
             is_orange = False
             is_cool = False
 
-            # オレンジ / アンバー系統（裏パレット背景・枠）
-            if r >= 55 and r > g and (r - b) >= 20:
+            # オレンジ / 茶オレンジ系統（裏パレット背景）
+            if r >= 55 and r > g and (r - b) >= 16:
                 hh, ss, vv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
                 deg = hh * 360.0
-                if 10.0 <= deg <= 48.0 and ss >= 0.22 and vv >= 0.20:
+                if 10.0 <= deg <= 48.0 and ss >= 0.20 and vv >= 0.18:
                     is_orange = True
-            # 紺・スレート青灰系統（表パレット背景・枠: B が R より高く暗〜中輝度、または青〜シアン色相）
-            elif b >= r + 4 and max(r, g, b) <= 185:
+            # 紺・スレート青灰系統（表パレット背景: B が R より高い暗〜中輝度、または青〜シアン色相）
+            elif b >= r + 3 and cmax <= 195:
                 is_cool = True
             elif b > r:
                 hh, ss, vv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
                 deg = hh * 360.0
-                if 175.0 <= deg <= 250.0 and ss >= 0.12 and vv <= 0.78:
+                if 175.0 <= deg <= 255.0 and ss >= 0.10 and vv <= 0.80:
                     is_cool = True
 
             if is_orange:
@@ -381,24 +396,26 @@ def detect_back_palette_orange(
                 if in_frame:
                     frame_cool += 1
 
-    if total == 0:
+    if bg_total == 0:
         return (currently_back, 0.0)
 
-    full_orange = orange / total
-    full_cool = cool / total
-    f_orange = (frame_orange / frame_total) if frame_total > 0 else full_orange
-    f_cool = (frame_cool / frame_total) if frame_total > 0 else full_cool
+    full_orange = orange / bg_total
+    full_cool = cool / bg_total
+    if compact:
+        orange_score = full_orange
+        cool_score = full_cool
+    else:
+        f_orange = (frame_orange / frame_total) if frame_total > 0 else full_orange
+        f_cool = (frame_cool / frame_total) if frame_total > 0 else full_cool
+        orange_score = 0.45 * full_orange + 0.55 * f_orange
+        cool_score = 0.45 * full_cool + 0.55 * f_cool
 
-    # パレット背景枠の比重を高めた総合スコア（中央の赤/橙 PA アイコンによる誤維持を防止）
-    orange_score = 0.45 * full_orange + 0.55 * f_orange
-    cool_score = 0.45 * full_cool + 0.55 * f_cool
-
-    # 表パレット特有の紺・青灰系統が明確に優勢な場合は即座に表パレットへ戻す
-    if cool_score >= 0.35 and cool_score > orange_score * 1.10:
+    # 表パレット特有の紺・青灰系統が優勢な場合は即座に表パレットへ戻す
+    if cool_score >= 0.25 and cool_score > orange_score:
         return (False, orange_score)
 
     if currently_back:
-        is_back = orange_score >= exit_threshold and orange_score >= cool_score * 0.90
+        is_back = orange_score >= exit_threshold and orange_score > cool_score
     else:
         is_back = orange_score >= enter_threshold and orange_score > cool_score
     return (is_back, orange_score)
@@ -409,12 +426,23 @@ def _extract_top_left_digit_mask(
     width: int,
     height: int,
     stride: int,
-) -> tuple[list[list[int]], list[list[float]], int, int]:
-    """ROI 左上（幅 40% × 高さ 34%）から白文字候補の 2 値マスクと輝度マップを抽出する。"""
-    mx = max(1, int(width * 0.03))
-    my = max(1, int(height * 0.03))
-    cw = max(8, min(width - mx, int(width * 0.40)))
-    ch = max(8, min(height - my, int(height * 0.34)))
+) -> tuple[list[list[int]], list[list[float]], int, int, bool]:
+    """ROI から白文字候補の 2 値マスクと輝度マップを抽出する。
+
+    番号＋周囲のみのコンパクト枠では中央の数字を取りこぼさないよう内側全域を探索し、
+    従来の大きい枠では左上ヘッダ領域（幅 40% × 高さ 34%）を探索する。
+    """
+    compact = _is_compact_header_roi(width, height)
+    if compact:
+        mx = min(max(2, int(width * 0.04)), max(0, (width - 6) // 2))
+        my = min(max(1, int(height * 0.04)), max(0, (height - 6) // 2))
+        cw = max(6, width - mx * 2)
+        ch = max(6, height - my * 2)
+    else:
+        mx = max(1, int(width * 0.03))
+        my = max(1, int(height * 0.03))
+        cw = max(8, min(width - mx, int(width * 0.40)))
+        ch = max(8, min(height - my, int(height * 0.34)))
 
     lums: list[list[float]] = []
     sats: list[list[float]] = []
@@ -440,7 +468,7 @@ def _extract_top_left_digit_mask(
         sats.append(sat_row)
 
     if not all_lums:
-        return ([], [], 0, 0)
+        return ([], [], 0, 0, compact)
 
     sorted_lums = sorted(all_lums)
     bg_lum = sorted_lums[len(sorted_lums) // 2]
@@ -453,15 +481,24 @@ def _extract_top_left_digit_mask(
         ]
         for y in range(ch)
     ]
-    return (mask, lums, cw, ch)
+    return (mask, lums, cw, ch, compact)
 
 
-def _find_best_digit_bbox(mask: list[list[int]], cw: int, ch: int) -> tuple[int, int, int, int] | None:
+def _find_best_digit_bbox(
+    mask: list[list[int]],
+    cw: int,
+    ch: int,
+    *,
+    compact: bool = False,
+) -> tuple[int, int, int, int] | None:
     """2 値マスクから武器番号（1〜6）に最もふさわしい連結成分のバウンディングボックスを返す。"""
     if cw <= 0 or ch <= 0:
         return None
     visited = [[False] * cw for _ in range(ch)]
     candidates: list[tuple[float, int, int, int, int]] = []
+
+    max_bh = ch if compact else int(ch * 0.88)
+    max_bw = int(cw * 0.72) if compact else int(cw * 0.55)
 
     for y in range(ch):
         for x in range(cw):
@@ -491,22 +528,26 @@ def _find_best_digit_bbox(mask: list[list[int]], cw: int, ch: int) -> tuple[int,
 
             bw = max_x - min_x + 1
             bh = max_y - min_y + 1
-            # ノイズ（極小点）や下側の武器アイコン枠（巨大領域）を除外
-            # 細身の数字「1」は低解像度で幅 1px・高さ 4px になり得るため bw>=1, bh>=4, area>=4 を許容
+            # ノイズ（極小点）や横線装飾（`— —`）・巨大枠を除外
             if bh < 4 or bw < 1 or area < 4:
                 continue
-            if bh > int(ch * 0.88) or bw > int(cw * 0.55):
+            if bh > max_bh or bw > max_bw:
                 continue
             aspect = bw / bh
-            if not (0.10 <= aspect <= 1.35):
+            if not (0.10 <= aspect <= 1.40):
                 continue
-            # 下端にくっついている成分は武器アイコン本体の上端ノイズである可能性が高い
-            if max_y >= ch - 1 and min_y > ch * 0.45:
+            # 下端にくっついて下半分から伸びている成分は、すぐ下にある PA アイコン枠線の頭である可能性が高い
+            if max_y >= ch - 1 and min_y > (ch * 0.25 if compact else ch * 0.45):
                 continue
-            # 左上に位置し、十分な文字高（bh）と面積を持つ成分を高評価（細身の「1」が不利にならないよう補正）
+
             x_center_ratio = (min_x + max_x) * 0.5 / max(1, cw)
             y_center_ratio = (min_y + max_y) * 0.5 / max(1, ch)
-            score = (bh * (area ** 0.5)) * (1.30 - 0.45 * y_center_ratio - 0.25 * x_center_ratio)
+            if compact:
+                # コンパクト枠では中央付近の数字を優先
+                center_dist = abs(x_center_ratio - 0.5)
+                score = (bh * (area ** 0.5)) * (1.25 - 0.45 * center_dist)
+            else:
+                score = (bh * (area ** 0.5)) * (1.30 - 0.45 * y_center_ratio - 0.25 * x_center_ratio)
             candidates.append((score, min_x, min_y, max_x, max_y))
 
     if not candidates:
@@ -603,15 +644,15 @@ def recognize_weapon_digit(
     bytes_per_line: int | None = None,
     min_confidence: float = 0.30,
 ) -> tuple[int | None, float]:
-    """ROI 左上ヘッダ領域の白色数字（1〜6）を識別する。"""
-    if width < 24 or height < 18:
+    """ROI 内の白色武器番号（1〜6）を識別する。"""
+    if width < 12 or height < 10:
         return (None, 0.0)
     stride = bytes_per_line if bytes_per_line is not None else width * 3
     if len(rgb_bytes) < stride * (height - 1) + width * 3:
         return (None, 0.0)
 
-    mask, lums, cw, ch = _extract_top_left_digit_mask(rgb_bytes, width, height, stride)
-    bbox = _find_best_digit_bbox(mask, cw, ch)
+    mask, lums, cw, ch, compact = _extract_top_left_digit_mask(rgb_bytes, width, height, stride)
+    bbox = _find_best_digit_bbox(mask, cw, ch, compact=compact)
     if bbox is None:
         return (None, 0.0)
 

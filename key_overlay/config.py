@@ -223,9 +223,10 @@ class OverlayConfig:
                     continue
                 if not (math.isfinite(nw) and math.isfinite(nh)):
                     continue
+                min_norm = 0.010 if panel_id == "ocr_palette" else 0.02
                 cleaned_sizes[panel_id] = [
-                    round(max(0.02, min(1.0, nw)), 6),
-                    round(max(0.02, min(1.0, nh)), 6),
+                    round(max(min_norm, min(1.0, nw)), 6),
+                    round(max(min_norm, min(1.0, nh)), 6),
                 ]
         self.big_screen_panel_sizes = cleaned_sizes
 
