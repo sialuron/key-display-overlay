@@ -395,7 +395,7 @@ class TestWeaponAutoNumberingAndOcrIntegration(unittest.TestCase):
         vp = QRect(0, 0, 1920, 1080)
 
         painter = QPainter(img)
-        toggle_rect = paint_ocr_palette_roi_card(
+        toggle_rect, guide_rect = paint_ocr_palette_roi_card(
             painter,
             card,
             is_on=False,
@@ -412,9 +412,11 @@ class TestWeaponAutoNumberingAndOcrIntegration(unittest.TestCase):
         # 赤枠の内側中央はほぼ完全透明（色汚染なし）であること
         self.assertLessEqual(img.pixelColor(card.center()).alpha(), 2)
 
-        # 説明カードが右上ボタンの上側に描画されていること
-        guide_probe_y = toggle_rect.top() - 20
-        self.assertGreater(img.pixelColor(card.center().x(), guide_probe_y).alpha(), 150)
+        # 説明カードが赤枠の右側に配置され、赤枠と重ならず不透明描画されていること（ドラッグ移動用矩形）
+        self.assertFalse(guide_rect.isEmpty())
+        self.assertGreater(guide_rect.left(), card.right())
+        self.assertFalse(guide_rect.intersects(card))
+        self.assertGreater(img.pixelColor(guide_rect.center()).alpha(), 150)
 
 
 if __name__ == "__main__":

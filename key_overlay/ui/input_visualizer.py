@@ -1711,14 +1711,14 @@ def paint_ocr_palette_roi_card(
     dragging_device: str | None = None,
     font_family: str = "Segoe UI",
     viewport_rect: QRect | None = None,
-) -> QRect:
-    """ロック解除中（編集画面）のみ描画する OCR 武器番号＋周囲色監視枠を描画し、ON/OFF ボタン矩形を返す。
+) -> tuple[QRect, QRect]:
+    """ロック解除中（編集画面）のみ描画する OCR 武器番号＋周囲色監視枠を描画し、`(ON/OFF ボタン矩形, 説明カード矩形)` を返す。
 
     - 監視枠（赤枠）の内側は着色せず（クリック判定用の極微 alpha=1 のみ）完全に透過させ、
       編集中に OCR の色判定（表：紺／裏：オレンジ）へ自ウィンドウの色が混ざるのを防ぐ。
     - 赤枠のすぐ右上に「OCR ON / OFF」切替ボタンと現在状態ピルを配置する。
-    - 赤枠のすぐ外側（上側、画面上端付近では下側）に、何を囲めば武器切替・表裏切替を
-      読み取るのか一目で分かる説明カードを表示する。
+    - 横読みログと重ならないよう、赤枠の右側（画面右端付近では左側）に説明カードを配置し、
+      説明カード自体もドラッグして赤枠ごと移動できるようにする。
     """
     active_theme = theme if theme is not None else get_theme(None)
     rf = QRectF(card_rect)
@@ -1814,13 +1814,13 @@ def paint_ocr_palette_roi_card(
         painter.setPen(pill_fg)
         painter.drawText(st_rect, Qt.AlignmentFlag.AlignCenter, status_txt)
 
-    # --- 説明カード（赤枠の意味と囲む範囲を分かりやすく表示・赤枠の外側に配置） ---
+    # --- 説明カード（横読みログと被らないよう赤枠の右側へ配置・ドラッグ移動対応） ---
     title_font = QFont(font_family, 8, QFont.Weight.Bold)
     body_font = QFont(font_family, 7)
     title_fm = QFontMetrics(title_font)
     body_fm = QFontMetrics(body_font)
 
-    title_text = "■ 赤枠: 武器パレット OCR 自動判別エリア"
+    title_text = "■ 赤枠: 武器パレット OCR 自動判別（ドラッグ移動可）"
     body_lines = (
         "赤枠で「武器番号(1〜6)」と「周囲の色」だけを囲んでください",
         "・枠内の白数字(1〜6) → 対応する武器タブへ自動切替",
@@ -1838,32 +1838,30 @@ def paint_ocr_palette_roi_card(
     guide_w = content_w + pad_x * 2
     guide_h = pad_y * 2 + title_h + 3 + line_h * len(body_lines)
 
-    # 横位置: 赤枠の中央上へ揃えつつ画面内にクランプ
-    guide_x = card_rect.center().x() - guide_w // 2
-    if guide_x + guide_w > vp_right:
-        guide_x = vp_right - guide_w
-    if guide_x < vp_left:
-        guide_x = vp_left
-
-    # 縦位置: 基本は右上バーのさらに上側、上余白が足りなければ赤枠の下側へ配置
-    guide_above_y = bar_y - guide_h - 4 if place_above else (card_rect.top() - guide_h - 4)
-    guide_below_y = (
-        (card_rect.bottom() + 4)
-        if place_above
-        else (bar_y + bar_h + 4)
-    )
-    if guide_above_y >= vp_top:
-        guide_y = guide_above_y
-    elif guide_below_y + guide_h <= vp_bottom:
-        guide_y = guide_below_y
+    # 横位置: 基本は赤枠の右側へ配置（右端余白が足りなければ左側へ自動退避）
+    side_gap = 6
+    right_x = card_rect.right() + side_gap
+    left_x = card_rect.left() - guide_w - side_gap
+    if right_x + guide_w <= vp_right:
+        guide_x = right_x
+    elif left_x >= vp_left:
+        guide_x = left_x
     else:
-        guide_y = max(vp_top, min(vp_bottom - guide_h, guide_above_y))
+        guide_x = max(vp_left, vp_right - guide_w)
 
-    guide_rect = QRectF(guide_x, guide_y, guide_w, guide_h)
+    # 縦位置: 赤枠の上端に揃えて配置し、画面上下端からはみ出さないようクランプ
+    guide_y = card_rect.top() - 2
+    if guide_y + guide_h > vp_bottom:
+        guide_y = vp_bottom - guide_h
+    if guide_y < vp_top:
+        guide_y = vp_top
+
+    guide_rect = QRect(int(guide_x), int(guide_y), int(guide_w), int(guide_h))
     guide_path = QPainterPath()
-    guide_path.addRoundedRect(guide_rect, 6, 6)
-    painter.fillPath(guide_path, QColor(15, 23, 42, 232))
-    painter.setPen(QPen(border_col, 1.2))
+    guide_path.addRoundedRect(QRectF(guide_rect), 6, 6)
+    painter.fillPath(guide_path, QColor(15, 23, 42, 240 if (is_hover or is_active_drag) else 230))
+    guide_pen_w = 1.8 if (is_hover or is_active_drag) else 1.2
+    painter.setPen(QPen(border_col, guide_pen_w))
     painter.drawPath(guide_path)
 
     cur_y = guide_y + pad_y
@@ -1887,7 +1885,7 @@ def paint_ocr_palette_roi_card(
         cur_y += line_h
 
     painter.restore()
-    return toggle_rect
+    return (toggle_rect, guide_rect)
 
 
 

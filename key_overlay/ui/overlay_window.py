@@ -681,6 +681,7 @@ class KeyOverlayWindow(QWidget):
         self._hovered_panel_id: str | None = None
         self._active_snap_guides: list[SnapGuide] = []
         self._viz_toggle_rects: dict[str, QRect] = {}
+        self._ocr_guide_rect = QRect()
         self._big_dev_actions: dict[str, QAction] = {}
         self._big_log_layout_actions: dict[str, QAction] = {}
         self._theme_actions: dict[str, QAction] = {}
@@ -2024,6 +2025,8 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel(self, pos: QPoint) -> str | None:
         """大画面モードで指定座標に含まれるドラッグ対象パネル ID を前面優先で返す。"""
+        if "ocr_palette" in self._big_panel_rects and self._ocr_guide_rect.contains(pos):
+            return "ocr_palette"
         for pid in ("ocr_palette", "info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
@@ -2035,6 +2038,9 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel_resize(self, pos: QPoint) -> tuple[str, str] | None:
         """大画面モードで指定座標がパネルの辺／角リサイズ領域内なら `(panel_id, edges)` を返す。"""
+        # OCR 説明カード（最前面ドラッグハンドル）上は常に移動ドラッグ扱いとし、背面パネルのリサイズを奪わない
+        if "ocr_palette" in self._big_panel_rects and self._ocr_guide_rect.contains(pos):
+            return None
         edge_pad = 8
         corner_pad = 16
         for pid in ("ocr_palette", "info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
@@ -2757,7 +2763,7 @@ class KeyOverlayWindow(QWidget):
         # --- 大画面モード・編集中のみ: OCR 武器パレット監視枠を描画（ロック中は非表示） ---
         if self.config.big_screen_mode and not self._click_through and "ocr_palette" in panel_rects:
             ox, oy, ow, oh = panel_rects["ocr_palette"]
-            ocr_toggle_rect = paint_ocr_palette_roi_card(
+            ocr_toggle_rect, ocr_guide_rect = paint_ocr_palette_roi_card(
                 painter,
                 QRect(ox, oy, ow, oh),
                 theme=theme,
@@ -2771,6 +2777,9 @@ class KeyOverlayWindow(QWidget):
                 viewport_rect=full_rect,
             )
             self._viz_toggle_rects["ocr_palette"] = ocr_toggle_rect
+            self._ocr_guide_rect = ocr_guide_rect
+        else:
+            self._ocr_guide_rect = QRect()
 
         # ドラッグ・リサイズ中のマグネット吸着ガイド線を最前面に描画
         if (
