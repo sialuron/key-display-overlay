@@ -95,10 +95,10 @@ class TestPaletteOcr(unittest.TestCase):
         self.assertLess(ratio_blue, 0.05)
 
     def test_detect_back_palette_hysteresis(self) -> None:
-        # 22% の行だけオレンジにしてヒステリシス帯 (0.16 <= r < 0.28) を検証
+        # 無彩色暗背景に対してオレンジ比率をヒステリシス帯 (0.22 <= score < 0.34) にして検証
         w, h = 100, 100
-        buf, stride = _make_solid_rgb(w, h, (28, 70, 115))
-        for y in range(10, 32):
+        buf, stride = _make_solid_rgb(w, h, (45, 45, 45))
+        for y in range(4, 24):
             row_off = y * stride
             for x in range(w):
                 off = row_off + x * 3
@@ -113,10 +113,33 @@ class TestPaletteOcr(unittest.TestCase):
             buf, w, h, bytes_per_line=stride, currently_back=True
         )
         self.assertAlmostEqual(ratio1, ratio2, places=4)
-        self.assertGreaterEqual(ratio1, 0.16)
-        self.assertLess(ratio1, 0.28)
+        self.assertGreaterEqual(ratio1, 0.22)
+        self.assertLess(ratio1, 0.34)
         self.assertFalse(still_front)
         self.assertTrue(still_back)
+
+    def test_front_palette_navy_returns_even_with_orange_pa_icons(self) -> None:
+        # 表パレット特有の紺・スレート青灰背景の中に、赤・オレンジ系の PA アイコンが大きく並んでいても
+        # 裏パレット状態 (currently_back=True) から確実に表パレット (False) へ戻ることを検証
+        w, h = 130, 68
+        buf, stride = _make_solid_rgb(w, h, (35, 65, 95))
+        # 中央帯（PA アイコン 3 枠相当）を赤・オレンジ系で塗りつぶす
+        for y in range(int(h * 0.26), int(h * 0.72)):
+            row_off = y * stride
+            for x in range(int(w * 0.14), int(w * 0.86)):
+                off = row_off + x * 3
+                buf[off] = 185
+                buf[off + 1] = 85
+                buf[off + 2] = 40
+
+        is_back_from_true, _ = detect_back_palette_orange(
+            buf, w, h, bytes_per_line=stride, currently_back=True
+        )
+        is_back_from_false, _ = detect_back_palette_orange(
+            buf, w, h, bytes_per_line=stride, currently_back=False
+        )
+        self.assertFalse(is_back_from_true)
+        self.assertFalse(is_back_from_false)
 
     def test_recognize_weapon_digits_1_to_6_on_front_and_back_backgrounds(self) -> None:
         backgrounds = [

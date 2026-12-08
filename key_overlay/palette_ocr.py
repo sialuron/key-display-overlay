@@ -304,10 +304,14 @@ def detect_back_palette_orange(
     *,
     bytes_per_line: int | None = None,
     currently_back: bool = False,
-    enter_threshold: float = 0.28,
-    exit_threshold: float = 0.16,
+    enter_threshold: float = 0.34,
+    exit_threshold: float = 0.22,
 ) -> tuple[bool, float]:
-    """ROI 内のオレンジ系統ピクセル比率から裏パレット状態（True=裏 / False=表）を判定する。"""
+    """ROI 内のオレンジ系統 vs 表パレット系統（紺・スレート青灰）から裏パレット状態（True=裏 / False=表）を判定する。
+
+    中央の PA アイコン自体が赤・オレンジ系統であっても、パレット背景枠（上部ヘッダ・下部操作帯・外周枠）が
+    表パレット特有の紺・スレート青灰系統であれば確実に表パレットへ戻ったと判定する。
+    """
     if width <= 4 or height <= 4:
         return (currently_back, 0.0)
     stride = bytes_per_line if bytes_per_line is not None else width * 3
@@ -324,32 +328,80 @@ def detect_back_palette_orange(
     step_x = max(1, (x1 - x0) // 64)
     step_y = max(1, (y1 - y0) // 36)
 
+    # パレット枠領域（上部ヘッダ 25%・下部操作帯 26%・左右外枠 12%）は PA アイコン色に影響されにくい
+    frame_top_y = y0 + int((y1 - y0) * 0.25)
+    frame_bot_y = y0 + int((y1 - y0) * 0.74)
+    frame_left_x = x0 + int((x1 - x0) * 0.12)
+    frame_right_x = x0 + int((x1 - x0) * 0.88)
+
     orange = 0
+    cool = 0
     total = 0
+    frame_orange = 0
+    frame_cool = 0
+    frame_total = 0
+
     for y in range(y0, y1, step_y):
         row_off = y * stride
+        y_in_frame = (y < frame_top_y) or (y >= frame_bot_y)
         for x in range(x0, x1, step_x):
             off = row_off + x * 3
             r = rgb_bytes[off]
             g = rgb_bytes[off + 1]
             b = rgb_bytes[off + 2]
+            in_frame = y_in_frame or (x < frame_left_x) or (x >= frame_right_x)
             total += 1
-            # 高速プレフィルタ: オレンジ系統は必ず R > G >= B かつ R が十分明るい
-            if r < 55 or r <= g or r - b < 22:
-                continue
-            hh, ss, vv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-            deg = hh * 360.0
-            if 10.0 <= deg <= 48.0 and ss >= 0.25 and vv >= 0.20:
+            if in_frame:
+                frame_total += 1
+
+            is_orange = False
+            is_cool = False
+
+            # オレンジ / アンバー系統（裏パレット背景・枠）
+            if r >= 55 and r > g and (r - b) >= 20:
+                hh, ss, vv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                deg = hh * 360.0
+                if 10.0 <= deg <= 48.0 and ss >= 0.22 and vv >= 0.20:
+                    is_orange = True
+            # 紺・スレート青灰系統（表パレット背景・枠: B が R より高く暗〜中輝度、または青〜シアン色相）
+            elif b >= r + 4 and max(r, g, b) <= 185:
+                is_cool = True
+            elif b > r:
+                hh, ss, vv = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+                deg = hh * 360.0
+                if 175.0 <= deg <= 250.0 and ss >= 0.12 and vv <= 0.78:
+                    is_cool = True
+
+            if is_orange:
                 orange += 1
+                if in_frame:
+                    frame_orange += 1
+            elif is_cool:
+                cool += 1
+                if in_frame:
+                    frame_cool += 1
 
     if total == 0:
         return (currently_back, 0.0)
-    ratio = orange / total
+
+    full_orange = orange / total
+    full_cool = cool / total
+    f_orange = (frame_orange / frame_total) if frame_total > 0 else full_orange
+    f_cool = (frame_cool / frame_total) if frame_total > 0 else full_cool
+
+    # パレット背景枠の比重を高めた総合スコア（中央の赤/橙 PA アイコンによる誤維持を防止）
+    orange_score = 0.45 * full_orange + 0.55 * f_orange
+    cool_score = 0.45 * full_cool + 0.55 * f_cool
+
+    # 表パレット特有の紺・青灰系統が明確に優勢な場合は即座に表パレットへ戻す
+    if cool_score >= 0.35 and cool_score > orange_score * 1.10:
+        return (False, orange_score)
+
     if currently_back:
-        is_back = ratio >= exit_threshold
+        is_back = orange_score >= exit_threshold and orange_score >= cool_score * 0.90
     else:
-        is_back = ratio >= enter_threshold
-    return (is_back, ratio)
+        is_back = orange_score >= enter_threshold and orange_score > cool_score
+    return (is_back, orange_score)
 
 
 def _extract_top_left_digit_mask(
@@ -392,7 +444,7 @@ def _extract_top_left_digit_mask(
 
     sorted_lums = sorted(all_lums)
     bg_lum = sorted_lums[len(sorted_lums) // 2]
-    bright_thresh = max(132.0, min(210.0, bg_lum + 42.0))
+    bright_thresh = max(112.0, min(210.0, bg_lum + 42.0))
 
     mask: list[list[int]] = [
         [
@@ -440,10 +492,8 @@ def _find_best_digit_bbox(mask: list[list[int]], cw: int, ch: int) -> tuple[int,
             bw = max_x - min_x + 1
             bh = max_y - min_y + 1
             # ノイズ（極小点）や下側の武器アイコン枠（巨大領域）を除外
-            # 細身の数字「1」は低解像度で幅 1px になり得るため bh>=5 なら bw==1 も許容
+            # 細身の数字「1」は低解像度で幅 1px・高さ 4px になり得るため bw>=1, bh>=4, area>=4 を許容
             if bh < 4 or bw < 1 or area < 4:
-                continue
-            if bw == 1 and bh < 5:
                 continue
             if bh > int(ch * 0.88) or bw > int(cw * 0.55):
                 continue
