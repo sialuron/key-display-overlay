@@ -189,6 +189,9 @@ def sanitize_preset_id(name: str) -> str:
 _FULLWIDTH_DIGIT_TRANS = str.maketrans("１２３４５６", "123456")
 
 
+FIXED_WEAPON_TAB_NAMES: tuple[str, ...] = tuple(str(i) for i in range(1, MAX_WEAPONS + 1))
+
+
 def parse_weapon_tab_number(name: str) -> int | None:
     """武器タブ名（`"1"`〜`"6"`、または互換形式 `"武器1"`〜`"武器6"`）からスロット番号 (1〜6) を取得する。"""
     cleaned = str(name or "").strip().translate(_FULLWIDTH_DIGIT_TRANS)
@@ -232,6 +235,72 @@ def resolve_weapon_index_for_number(
     if target - 1 < len(weapon_list):
         return target - 1
     return None
+
+
+def normalize_fixed_weapon_tabs(
+    weapons: Iterable["WeaponPalette"],
+    *,
+    fallback_bindings: dict[str, str] | None = None,
+    fallback_back_bindings: dict[str, str] | None = None,
+    fallback_combos: dict[str, str] | None = None,
+    fallback_back_combos: dict[str, str] | None = None,
+) -> list["WeaponPalette"]:
+    """武器タブ一覧を常に 1〜6 の固定 6 タブ（名前 `"1"`〜`"6"`）へ正規化する。
+
+    - `"武器1"`〜`"武器6"` や `"1"`〜`"6"` は対応スロットへ配置し、タブ名を `"1"`〜`"6"` に統一する。
+    - 6 タブ未満の旧プリセットは空きスロットを空の `WeaponPalette` で補完する。
+    - `weapons` が空の場合はスロット `"1"` にトップレベル定義を引き継ぎ、`"2"`〜`"6"` を空で作成する。
+    """
+    weapon_list = list(weapons)[:MAX_WEAPONS]
+    slots: list[WeaponPalette | None] = [None] * MAX_WEAPONS
+
+    if not weapon_list:
+        slots[0] = WeaponPalette(
+            name="1",
+            bindings=dict(fallback_bindings or {}),
+            back_bindings=dict(fallback_back_bindings or {}),
+            combos=dict(fallback_combos or {}),
+            back_combos=dict(fallback_back_combos or {}),
+        )
+    else:
+        unassigned: list[WeaponPalette] = []
+        for wp in weapon_list:
+            num = parse_weapon_tab_number(wp.name)
+            if num is not None and slots[num - 1] is None:
+                slots[num - 1] = WeaponPalette(
+                    name=str(num),
+                    bindings=dict(wp.bindings),
+                    back_bindings=dict(wp.back_bindings),
+                    combos=dict(wp.combos),
+                    back_combos=dict(wp.back_combos),
+                    switch_keys=list(wp.switch_keys),
+                )
+            else:
+                unassigned.append(wp)
+
+        u_idx = 0
+        for s_idx in range(MAX_WEAPONS):
+            if slots[s_idx] is None and u_idx < len(unassigned):
+                wp = unassigned[u_idx]
+                u_idx += 1
+                slots[s_idx] = WeaponPalette(
+                    name=str(s_idx + 1),
+                    bindings=dict(wp.bindings),
+                    back_bindings=dict(wp.back_bindings),
+                    combos=dict(wp.combos),
+                    back_combos=dict(wp.back_combos),
+                    switch_keys=list(wp.switch_keys),
+                )
+
+    result: list[WeaponPalette] = []
+    for s_idx in range(MAX_WEAPONS):
+        slot_wp = slots[s_idx]
+        if slot_wp is None:
+            result.append(WeaponPalette(name=str(s_idx + 1)))
+        else:
+            slot_wp.name = str(s_idx + 1)
+            result.append(slot_wp)
+    return result
 
 
 @dataclass
@@ -288,7 +357,7 @@ class WeaponPalette:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, object], default_name: str = "武器1") -> "WeaponPalette":
+    def from_dict(cls, data: dict[str, object], default_name: str = "1") -> "WeaponPalette":
         def _parse_str_dict(val: object) -> dict[str, str]:
             if not isinstance(val, dict):
                 return {}
@@ -312,7 +381,7 @@ class WeaponPalette:
 
 @dataclass
 class ActionPreset:
-    """キー・同時押しとアクションキーワードの対応プリセット（最大 6 武器タブ・表／裏パレット対応）。"""
+    """キー・同時押しとアクションキーワードの対応プリセット（1〜6 固定武器タブ・表／裏パレット対応）。"""
 
     preset_id: str
     name: str
@@ -335,18 +404,13 @@ class ActionPreset:
     def __post_init__(self) -> None:
         if self.back_palette_mode not in VALID_BACK_PALETTE_MODES:
             self.back_palette_mode = BACK_PALETTE_MODE_HOLD
-        if not self.weapons:
-            self.weapons = [
-                WeaponPalette(
-                    name="武器1",
-                    bindings=dict(self.bindings),
-                    back_bindings=dict(self.back_bindings),
-                    combos=dict(self.combos),
-                    back_combos=dict(self.back_combos),
-                )
-            ]
-        else:
-            self.weapons = list(self.weapons[:MAX_WEAPONS])
+        self.weapons = normalize_fixed_weapon_tabs(
+            self.weapons,
+            fallback_bindings=self.bindings,
+            fallback_back_bindings=self.back_bindings,
+            fallback_combos=self.combos,
+            fallback_back_combos=self.back_combos,
+        )
         self.rebuild_index()
 
     @property
@@ -374,8 +438,14 @@ class ActionPreset:
 
     def get_weapon(self, weapon_index: int = 0) -> WeaponPalette:
         """指定インデックスの武器パレットを安全に返す（範囲外は先頭へ丸める）。"""
-        if not self.weapons:
-            self.weapons = [WeaponPalette(name="武器1")]
+        if len(self.weapons) != MAX_WEAPONS:
+            self.weapons = normalize_fixed_weapon_tabs(
+                self.weapons,
+                fallback_bindings=self.bindings,
+                fallback_back_bindings=self.back_bindings,
+                fallback_combos=self.combos,
+                fallback_back_combos=self.back_combos,
+            )
         if 0 <= weapon_index < len(self.weapons):
             return self.weapons[weapon_index]
         return self.weapons[0]
@@ -396,18 +466,13 @@ class ActionPreset:
         if self.back_palette_mode not in VALID_BACK_PALETTE_MODES:
             self.back_palette_mode = BACK_PALETTE_MODE_HOLD
 
-        if not self.weapons:
-            self.weapons = [
-                WeaponPalette(
-                    name="武器1",
-                    bindings=dict(self.bindings),
-                    back_bindings=dict(self.back_bindings),
-                    combos=dict(self.combos),
-                    back_combos=dict(self.back_combos),
-                )
-            ]
-        elif len(self.weapons) > MAX_WEAPONS:
-            self.weapons = self.weapons[:MAX_WEAPONS]
+        self.weapons = normalize_fixed_weapon_tabs(
+            self.weapons,
+            fallback_bindings=self.bindings,
+            fallback_back_bindings=self.back_bindings,
+            fallback_combos=self.combos,
+            fallback_back_combos=self.back_combos,
+        )
 
         self._norm_weapon_switch_map = {}
         self._norm_weapon_switch_combos = []
@@ -633,7 +698,7 @@ class ActionPreset:
         if isinstance(raw_weapons, list):
             for idx, item in enumerate(raw_weapons[:MAX_WEAPONS]):
                 if isinstance(item, dict):
-                    weapons.append(WeaponPalette.from_dict(item, default_name=f"武器{idx + 1}"))
+                    weapons.append(WeaponPalette.from_dict(item, default_name=str(idx + 1)))
 
         return cls(
             preset_id=preset_id,

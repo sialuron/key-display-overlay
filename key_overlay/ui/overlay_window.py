@@ -1194,7 +1194,7 @@ class KeyOverlayWindow(QWidget):
             return False
         if self._minimized or self._is_streamer_recording_paused():
             return False
-        if (now - self._last_ocr_poll_at) < 0.15:
+        if (now - self._last_ocr_poll_at) < 0.10:
             return False
         self._last_ocr_poll_at = now
 

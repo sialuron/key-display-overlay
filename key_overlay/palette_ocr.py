@@ -48,6 +48,38 @@ _DIGIT_TEMPLATES_RAW: dict[int, tuple[tuple[str, ...], ...]] = {
             "....##....",
             "....##....",
         ),
+        (
+            ".....###..",
+            "...#####..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+            "......##..",
+        ),
+        (
+            ".....##...",
+            "...####...",
+            "...####...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+            ".....##...",
+        ),
     ),
     2: (
         (
@@ -408,19 +440,23 @@ def _find_best_digit_bbox(mask: list[list[int]], cw: int, ch: int) -> tuple[int,
             bw = max_x - min_x + 1
             bh = max_y - min_y + 1
             # ノイズ（極小点）や下側の武器アイコン枠（巨大領域）を除外
-            if bh < 4 or bw < 2 or area < 5:
+            # 細身の数字「1」は低解像度で幅 1px になり得るため bh>=5 なら bw==1 も許容
+            if bh < 4 or bw < 1 or area < 4:
+                continue
+            if bw == 1 and bh < 5:
                 continue
             if bh > int(ch * 0.88) or bw > int(cw * 0.55):
                 continue
             aspect = bw / bh
-            if not (0.18 <= aspect <= 1.35):
+            if not (0.10 <= aspect <= 1.35):
                 continue
             # 下端にくっついている成分は武器アイコン本体の上端ノイズである可能性が高い
             if max_y >= ch - 1 and min_y > ch * 0.45:
                 continue
-            # 上部にあるほど＆適度な文字サイズ（面積）であるほど高スコア
+            # 左上に位置し、十分な文字高（bh）と面積を持つ成分を高評価（細身の「1」が不利にならないよう補正）
+            x_center_ratio = (min_x + max_x) * 0.5 / max(1, cw)
             y_center_ratio = (min_y + max_y) * 0.5 / max(1, ch)
-            score = area * (1.25 - 0.5 * y_center_ratio)
+            score = (bh * (area ** 0.5)) * (1.30 - 0.45 * y_center_ratio - 0.25 * x_center_ratio)
             candidates.append((score, min_x, min_y, max_x, max_y))
 
     if not candidates:
@@ -441,8 +477,12 @@ def _resample_lums_to_grid(
     ch = len(lums)
     cw = len(lums[0]) if ch > 0 else 0
 
-    # 領域内の最小輝度（背景基準）を取得
-    bg_val = min(lums[y][x] for y in range(y0, y1 + 1) for x in range(x0, x1 + 1))
+    # 領域外周 1px を含めた最小輝度（背景基準）を取得（極細「1」のように bbox 内が全て白でも背景輝度を正しく拾う）
+    bx0 = max(0, x0 - 1)
+    by0 = max(0, y0 - 1)
+    bx1 = min(cw - 1, x1 + 1)
+    by1 = min(ch - 1, y1 + 1)
+    bg_val = min(lums[y][x] for y in range(by0, by1 + 1) for x in range(bx0, bx1 + 1))
 
     # 細長い「1」が横に引き伸ばされないよう、極端に細い場合は左右に背景余白を補う
     pad_x = 0.0
@@ -540,7 +580,7 @@ def recognize_weapon_digit(
         if digit == 1:
             if aspect < 0.45:
                 aspect_bias = 0.14
-            elif aspect > 0.72:
+            elif aspect > 0.62:
                 aspect_bias = -0.15
         for tpl in variants:
             score = _zncc(vec, tpl) + aspect_bias

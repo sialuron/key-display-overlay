@@ -19,6 +19,7 @@ from key_overlay.presets import (
     BACK_PALETTE_MODE_HOLD,
     WeaponPalette,
     next_available_weapon_number,
+    normalize_fixed_weapon_tabs,
     parse_weapon_tab_number,
     resolve_weapon_index_for_number,
 )
@@ -156,8 +157,54 @@ class TestPaletteOcr(unittest.TestCase):
         res5 = tracker.analyze_rgb(buf5, 160, 100, bytes_per_line=stride5)
         self.assertEqual(res5.weapon_number, 5)
 
+    def test_recognize_right_stem_and_thin_digit_one(self) -> None:
+        # 日本語ゴシック風（右寄せ縦棒＋左上フック、下セリフなし）の「1」と極細 1px 幅の「1」を検証
+        for bg in ((28, 72, 118), (195, 110, 42)):
+            # 1) 右寄せフック型「1」(5x10)
+            buf, stride = _make_solid_rgb(160, 100, bg)
+            gothic_one = [
+                "...##",
+                ".####",
+                "###.#",
+                "...##",
+                "...##",
+                "...##",
+                "...##",
+                "...##",
+                "...##",
+                "...##",
+            ]
+            for ry, row in enumerate(gothic_one):
+                for rx, ch in enumerate(row):
+                    if ch == "#":
+                        off = (8 + ry) * stride + (12 + rx) * 3
+                        buf[off : off + 3] = bytes((248, 248, 248))
+            det, conf = recognize_weapon_digit(buf, 160, 100, bytes_per_line=stride)
+            self.assertEqual(det, 1, f"gothic_one failed on bg={bg}: got={det} conf={conf:.3f}")
+
+            # 2) 極細 1px 幅の縦棒「1」(1x9)
+            thin_buf, thin_stride = _make_solid_rgb(160, 100, bg)
+            for ry in range(9):
+                off = (8 + ry) * thin_stride + 14 * 3
+                thin_buf[off : off + 3] = bytes((248, 248, 248))
+            det_thin, conf_thin = recognize_weapon_digit(thin_buf, 160, 100, bytes_per_line=thin_stride)
+            self.assertEqual(det_thin, 1, f"thin_one failed on bg={bg}: got={det_thin} conf={conf_thin:.3f}")
+
 
 class TestWeaponAutoNumberingAndOcrIntegration(unittest.TestCase):
+    def test_normalize_fixed_weapon_tabs_always_returns_1_to_6(self) -> None:
+        # 「武器1」や欠番プリセットが常に ["1", "2", "3", "4", "5", "6"] へ正規化されること
+        legacy = [
+            WeaponPalette(name="武器1", bindings={"LMB": "通常攻撃"}),
+            WeaponPalette(name="武器3", bindings={"LMB": "3番攻撃"}, switch_keys=["3"]),
+        ]
+        normalized = normalize_fixed_weapon_tabs(legacy)
+        self.assertEqual([w.name for w in normalized], ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(normalized[0].bindings, {"LMB": "通常攻撃"})
+        self.assertEqual(normalized[1].bindings, {})
+        self.assertEqual(normalized[2].bindings, {"LMB": "3番攻撃"})
+        self.assertEqual(normalized[2].switch_keys, ["3"])
+
     def test_parse_and_next_available_weapon_number(self) -> None:
         self.assertEqual(parse_weapon_tab_number("1"), 1)
         self.assertEqual(parse_weapon_tab_number(" 6 "), 6)

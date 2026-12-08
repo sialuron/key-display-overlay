@@ -24,14 +24,14 @@ from PySide6.QtWidgets import (
 from ..presets import (
     BACK_PALETTE_MODE_HOLD,
     BACK_PALETTE_MODE_TOGGLE,
+    FIXED_WEAPON_TAB_NAMES,
     MAX_WEAPONS,
     ActionPreset,
     PresetManager,
     WeaponPalette,
-    next_available_weapon_number,
+    normalize_fixed_weapon_tabs,
     normalize_key_token,
     normalize_switch_expr,
-    parse_weapon_tab_number,
     sanitize_preset_id,
 )
 from .key_capture import KeyCaptureDialog
@@ -39,74 +39,8 @@ from .key_capture import KeyCaptureDialog
 _FIXED_COL_COUNT = 4  # 0:キー, 1:表KW, 2:裏KW, 3:裏切替
 
 
-class _AddWeaponTabDialog(QDialog):
-    """自動採番された武器タブ番号（1〜6）とコピー元タブ（任意）を確認・選択する子ダイアログ。"""
-
-    def __init__(
-        self,
-        *,
-        assigned_number: int,
-        existing_weapon_names: list[str],
-        default_copy_index: int = 0,
-        parent=None,
-    ) -> None:
-        super().__init__(parent)
-        self.weapon_name: str = str(assigned_number)
-        self.copy_source_index: int | None = None
-
-        self.setWindowTitle("武器タブを追加（1〜6 自動採番）")
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.resize(400, 170)
-
-        root = QVBoxLayout(self)
-        root.setSpacing(10)
-
-        name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("追加されるタブ番号:"))
-        num_lbl = QLabel(f"  {assigned_number}  （自動採番・変更不可）")
-        num_lbl.setStyleSheet("font-weight: bold; color: #0369A1; font-size: 13px;")
-        name_row.addWidget(num_lbl, 1)
-        root.addLayout(name_row)
-
-        copy_row = QHBoxLayout()
-        copy_row.addWidget(QLabel("コピー元のタブ:"))
-        self._copy_combo = QComboBox()
-        self._copy_combo.addItem("コピーしない（標準の初期行で作成）", None)
-        for idx, w_name in enumerate(existing_weapon_names):
-            self._copy_combo.addItem(f"タブ {w_name} からコピー", idx)
-
-        if 0 <= default_copy_index < len(existing_weapon_names):
-            self._copy_combo.setCurrentIndex(default_copy_index + 1)
-        copy_row.addWidget(self._copy_combo, 1)
-        root.addLayout(copy_row)
-
-        hint = QLabel(
-            "※武器タブはゲーム画面の武器番号（1〜6）と連動するため、空き番号が自動で割り当てられます。"
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748B; font-size: 11px;")
-        root.addWidget(hint)
-
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        btn_ok = QPushButton("追加")
-        btn_ok.setDefault(True)
-        btn_ok.clicked.connect(self._on_accept)
-        bottom.addWidget(btn_ok)
-
-        btn_cancel = QPushButton("キャンセル")
-        btn_cancel.clicked.connect(self.reject)
-        bottom.addWidget(btn_cancel)
-        root.addLayout(bottom)
-
-    def _on_accept(self) -> None:
-        data = self._copy_combo.currentData()
-        self.copy_source_index = int(data) if isinstance(data, int) else None
-        self.accept()
-
-
 class PresetEditorDialog(QDialog):
-    """武器タブごと（最大 6 武器）の表・裏パレットキーワードおよび裏切替・武器切替キーを編集するダイアログ。"""
+    """固定 6 武器タブ（1〜6）ごとの表・裏パレットキーワードおよび裏切替・武器切替キーを編集するダイアログ。"""
 
     def __init__(
         self,
@@ -119,10 +53,13 @@ class PresetEditorDialog(QDialog):
         self.selected_preset_id: str = active_preset_id
         self._current_preset_id: str | None = None
         self._updating_checks: bool = False
+        self._copied_tab_rows: list[tuple[str, str, str, bool, list[bool]]] = []
+        self._copied_tab_source_name: str = ""
+        self._copied_selected_rows: list[tuple[str, str, str, bool, list[bool]]] = []
 
-        self.setWindowTitle("プリセット編集（武器タブ・表／裏パレット・武器切替対応）")
+        self.setWindowTitle("プリセット編集（武器タブ 1〜6・表／裏パレット・コピー＆貼り付け対応）")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.resize(860, 580)
+        self.resize(880, 590)
 
         self._build_ui()
         self._reload_combo(select_id=active_preset_id)
@@ -172,38 +109,39 @@ class PresetEditorDialog(QDialog):
         mode_row.addStretch(1)
         root.addLayout(mode_row)
 
-        # 武器タブ管理バー（最大 6 武器・1〜6 自動採番）
+        # 武器タブ管理バー（1〜6 固定・タブ単位コピー＆貼り付け）
         weapon_bar = QHBoxLayout()
-        weapon_bar.addWidget(QLabel("武器タブ（1〜6 自動採番）:"))
+        weapon_bar.addWidget(QLabel("武器タブ（1〜6 固定）:"))
 
-        self._btn_add_weapon = QPushButton("＋ 武器タブ追加")
-        self._btn_add_weapon.clicked.connect(self._on_add_weapon_tab)
-        weapon_bar.addWidget(self._btn_add_weapon)
+        self._btn_copy_weapon = QPushButton("📋 このタブをコピー")
+        self._btn_copy_weapon.clicked.connect(self._on_copy_weapon_tab)
+        weapon_bar.addWidget(self._btn_copy_weapon)
 
-        self._btn_del_weapon = QPushButton("選択タブを削除")
-        self._btn_del_weapon.clicked.connect(self._on_delete_weapon_tab)
-        weapon_bar.addWidget(self._btn_del_weapon)
+        self._btn_paste_weapon = QPushButton("📄 このタブへ貼り付け")
+        self._btn_paste_weapon.setEnabled(False)
+        self._btn_paste_weapon.clicked.connect(self._on_paste_weapon_tab)
+        weapon_bar.addWidget(self._btn_paste_weapon)
 
         weapon_bar.addStretch(1)
-        self._weapon_count_label = QLabel(f"1 / {MAX_WEAPONS}")
-        self._weapon_count_label.setStyleSheet("color: #0369A1; font-weight: bold;")
-        weapon_bar.addWidget(self._weapon_count_label)
+        self._weapon_copy_status_label = QLabel("タブ 1〜6 固定")
+        self._weapon_copy_status_label.setStyleSheet("color: #0369A1; font-weight: bold;")
+        weapon_bar.addWidget(self._weapon_copy_status_label)
         root.addLayout(weapon_bar)
 
         # ヒント
         hint = QLabel(
             "※「キー / 同時押し」欄をダブルクリック（または下の「⌨ キーを押して入力」）すると、実際にキー・マウス・同時押し長押しで登録できます。\n"
-            "※新規タブはゲーム内の武器番号に合わせて 1〜6 が自動採番されます（OCR自動判別 ON 時は画面の番号に自動連動）。"
+            "※武器タブはゲーム内の武器パレット番号に合わせて 1〜6 があらかじめ用意されています。「このタブをコピー」→別タブで「このタブへ貼り付け」や行コピーが使えます。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #64748B; font-size: 11px;")
         root.addWidget(hint)
 
-        # 武器タブ QTabWidget（各タブに QTableWidget を格納）
+        # 武器タブ QTabWidget（1〜6 の固定 6 タブに QTableWidget を格納）
         self._weapon_tabs = QTabWidget()
         root.addWidget(self._weapon_tabs, 1)
 
-        # 行追加・キーキャプチャ・削除ボタン（現在選択中の武器タブに対して操作）
+        # 行追加・キーキャプチャ・行コピー＆貼付・削除ボタン（現在選択中の武器タブに対して操作）
         row_ops = QHBoxLayout()
         btn_add_row = QPushButton("＋ 行を追加")
         btn_add_row.clicked.connect(self._on_add_row)
@@ -212,6 +150,15 @@ class PresetEditorDialog(QDialog):
         btn_capture_key = QPushButton("⌨ キーを押して入力")
         btn_capture_key.clicked.connect(self._on_capture_key_for_selected_row)
         row_ops.addWidget(btn_capture_key)
+
+        self._btn_copy_rows = QPushButton("選択行をコピー")
+        self._btn_copy_rows.clicked.connect(self._on_copy_selected_rows)
+        row_ops.addWidget(self._btn_copy_rows)
+
+        self._btn_paste_rows = QPushButton("行を貼り付け")
+        self._btn_paste_rows.setEnabled(False)
+        self._btn_paste_rows.clicked.connect(self._on_paste_rows)
+        row_ops.addWidget(self._btn_paste_rows)
 
         btn_remove_row = QPushButton("選択行を削除")
         btn_remove_row.clicked.connect(self._on_remove_row)
@@ -304,16 +251,23 @@ class PresetEditorDialog(QDialog):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
 
     def _refresh_all_weapon_headers_and_buttons(self) -> None:
-        weapon_names = self._get_weapon_names()
-        count = len(weapon_names)
+        weapon_names = self._get_weapon_names() or list(FIXED_WEAPON_TAB_NAMES)
+        count = self._weapon_tabs.count()
         for i in range(count):
             table = self._weapon_tabs.widget(i)
             if isinstance(table, QTableWidget):
                 self._apply_table_headers(table, weapon_names)
-        self._weapon_count_label.setText(f"{count} / {MAX_WEAPONS}")
-        next_num = next_available_weapon_number(weapon_names)
-        self._btn_add_weapon.setEnabled(count < MAX_WEAPONS and next_num is not None)
-        self._btn_del_weapon.setEnabled(count > 1)
+        has_tabs = count > 0
+        self._btn_copy_weapon.setEnabled(has_tabs)
+        self._btn_paste_weapon.setEnabled(has_tabs and bool(self._copied_tab_rows))
+        self._btn_copy_rows.setEnabled(has_tabs)
+        self._btn_paste_rows.setEnabled(has_tabs and bool(self._copied_selected_rows))
+        if self._copied_tab_rows and self._copied_tab_source_name:
+            self._weapon_copy_status_label.setText(
+                f"コピー済: タブ {self._copied_tab_source_name}（{len(self._copied_tab_rows)} 行）"
+            )
+        else:
+            self._weapon_copy_status_label.setText(f"タブ 1〜{MAX_WEAPONS} 固定")
 
     def _on_table_item_changed(self, table: QTableWidget, item: QTableWidgetItem) -> None:
         """同一行内の武器切替チェックを排他制御し、他タブの同一キー行とも同期する。"""
@@ -487,7 +441,13 @@ class PresetEditorDialog(QDialog):
         else:
             self._radio_hold.setChecked(True)
 
-        weapons = preset.weapons[:MAX_WEAPONS] or [WeaponPalette(name="武器1")]
+        weapons = normalize_fixed_weapon_tabs(
+            preset.weapons,
+            fallback_bindings=preset.bindings,
+            fallback_back_bindings=preset.back_bindings,
+            fallback_combos=preset.combos,
+            fallback_back_combos=preset.back_combos,
+        )
         weapon_names = [w.name for w in weapons]
         back_switch_norm = preset.normalized_switch_codes
         weapon_switch_expr_map = preset.normalized_weapon_switch_expr_map
@@ -496,7 +456,7 @@ class PresetEditorDialog(QDialog):
             all_weapon_switch_raw.extend(w.switch_keys)
 
         self._weapon_tabs.clear()
-        for w_idx, weapon in enumerate(weapons):
+        for weapon in weapons:
             table = self._create_weapon_table(weapon_names)
             self._populate_weapon_table(
                 table,
@@ -511,166 +471,144 @@ class PresetEditorDialog(QDialog):
 
         self._refresh_all_weapon_headers_and_buttons()
 
-    def _on_add_weapon_tab(self) -> None:
-        count = self._weapon_tabs.count()
-        existing_names = self._get_weapon_names()
-        next_num = next_available_weapon_number(existing_names)
-        if count >= MAX_WEAPONS or next_num is None:
-            QMessageBox.information(
-                self,
-                "武器タブ上限",
-                f"PSO2:NGS の武器パレットに合わせて、登録できる武器タブは 1〜{MAX_WEAPONS} の最大 {MAX_WEAPONS} 個までです。",
-            )
-            return
-
-        dlg = _AddWeaponTabDialog(
-            assigned_number=next_num,
-            existing_weapon_names=existing_names,
-            default_copy_index=max(0, self._weapon_tabs.currentIndex()),
-            parent=self,
-        )
-        if not dlg.exec():
-            return
-        new_name = str(next_num)
-        copy_src_idx = dlg.copy_source_index
-
-        # 番号順（1〜6）に並ぶ挿入位置を計算
-        insert_idx = count
-        for i, ename in enumerate(existing_names):
-            en = parse_weapon_tab_number(ename)
-            if en is not None and next_num < en:
-                insert_idx = i
-                break
-
-        # 既存タブのテーブルの対応位置に新しい武器切替チェックボックス列を挿入
-        new_col_idx = _FIXED_COL_COUNT + insert_idx
-        self._updating_checks = True
-        try:
-            for i in range(count):
-                t = self._weapon_tabs.widget(i)
-                if isinstance(t, QTableWidget):
-                    t.insertColumn(new_col_idx)
-                    for r in range(t.rowCount()):
-                        t.setItem(
-                            r,
-                            new_col_idx,
-                            self._create_checkbox_item(
-                                checked=False,
-                                tooltip=f"チェックすると、このキーを押したときに「{new_name}」タブへ切り替わります",
-                            ),
-                        )
-        finally:
-            self._updating_checks = False
-
-        weapon_names = list(existing_names)
-        weapon_names.insert(insert_idx, new_name)
-        new_table = self._create_weapon_table(weapon_names)
-
-        src_table = (
-            self._weapon_tabs.widget(copy_src_idx)
-            if copy_src_idx is not None and 0 <= copy_src_idx < count
-            else None
-        )
-        if isinstance(src_table, QTableWidget):
-            self._clone_weapon_table_rows(src_table, new_table, weapon_names)
-        else:
-            # コピーなしの場合は基本的な操作キーを初期行として入れる
-            starter = WeaponPalette(
-                name=new_name,
-                bindings={
-                    "MOUSE_LMB": "通常攻撃",
-                    "MOUSE_RMB": "武器アクション",
-                    "MOUSE_MB4": "PA1",
-                    "MOUSE_MB5": "PA2",
-                },
-                back_bindings={
-                    "MOUSE_LMB": "PA3（裏）",
-                    "MOUSE_RMB": "PA4（裏）",
-                },
-            )
-            self._populate_weapon_table(
-                new_table,
-                starter,
-                weapon_names=weapon_names,
-                back_switch_norm=set(),
-                weapon_switch_expr_map={},
-                all_weapon_switch_raw=[],
-                include_weapon_switch_rows=False,
-            )
-
-        new_idx = self._weapon_tabs.insertTab(insert_idx, new_table, new_name)
-        self._weapon_tabs.setCurrentIndex(new_idx)
-        self._refresh_all_weapon_headers_and_buttons()
-
-    def _clone_weapon_table_rows(
+    def _snapshot_table_rows(
         self,
-        src_table: QTableWidget,
-        dst_table: QTableWidget,
+        table: QTableWidget,
+        row_indices: list[int],
+    ) -> list[tuple[str, str, str, bool, list[bool]]]:
+        """指定テーブルの行データを `(キー, 表KW, 裏KW, 裏切替, 武器切替チェック列)` 形式でスナップショットする。"""
+        weapon_count = self._weapon_tabs.count()
+        rows: list[tuple[str, str, str, bool, list[bool]]] = []
+        for r in row_indices:
+            if not (0 <= r < table.rowCount()):
+                continue
+            key_item = table.item(r, 0)
+            front_item = table.item(r, 1)
+            back_item = table.item(r, 2)
+            sw_item = table.item(r, 3)
+            key_expr = key_item.text().strip() if key_item else ""
+            front_kw = front_item.text().strip() if front_item else ""
+            back_kw = back_item.text().strip() if back_item else ""
+            is_back_sw = bool(sw_item and sw_item.checkState() == Qt.CheckState.Checked)
+            w_flags: list[bool] = []
+            for w_idx in range(weapon_count):
+                w_item = table.item(r, _FIXED_COL_COUNT + w_idx)
+                w_flags.append(bool(w_item and w_item.checkState() == Qt.CheckState.Checked))
+            rows.append((key_expr, front_kw, back_kw, is_back_sw, w_flags))
+        return rows
+
+    def _write_row_to_table(
+        self,
+        table: QTableWidget,
+        row: int,
+        row_data: tuple[str, str, str, bool, list[bool]],
         weapon_names: list[str],
     ) -> None:
-        """コピー元タブのテーブル全行（キー・表/裏KW・各チェックボックス）を新タブへ複製する。"""
-        row_count = src_table.rowCount()
+        key_expr, front_kw, back_kw, is_back_sw, w_flags = row_data
+        table.setItem(row, 0, self._create_key_cell_item(key_expr))
+        table.setItem(row, 1, QTableWidgetItem(front_kw))
+        table.setItem(row, 2, QTableWidgetItem(back_kw))
+        table.setItem(
+            row,
+            3,
+            self._create_checkbox_item(
+                checked=is_back_sw,
+                tooltip="チェックすると、このキーが裏パレット切替ボタンとして機能します",
+            ),
+        )
+        for w_idx, w_name in enumerate(weapon_names):
+            checked = w_flags[w_idx] if w_idx < len(w_flags) else False
+            table.setItem(
+                row,
+                _FIXED_COL_COUNT + w_idx,
+                self._create_checkbox_item(
+                    checked=checked,
+                    tooltip=f"チェックすると、このキーを押したときに「{w_name}」タブへ切り替わります",
+                ),
+            )
+
+    def _on_copy_weapon_tab(self) -> None:
+        table = self._current_table()
+        idx = self._weapon_tabs.currentIndex()
+        if table is None or idx < 0:
+            return
+        self._copied_tab_rows = self._snapshot_table_rows(table, list(range(table.rowCount())))
+        self._copied_tab_source_name = self._weapon_tabs.tabText(idx)
+        self._refresh_all_weapon_headers_and_buttons()
+
+    def _on_paste_weapon_tab(self) -> None:
+        table = self._current_table()
+        idx = self._weapon_tabs.currentIndex()
+        if table is None or idx < 0 or not self._copied_tab_rows:
+            return
+        dst_name = self._weapon_tabs.tabText(idx)
+
+        # 貼り付け先タブに既にキーワード入力済みの行がある場合は誤上書き防止のため確認する
+        has_existing_kw = False
+        for r in range(table.rowCount()):
+            f_item = table.item(r, 1)
+            b_item = table.item(r, 2)
+            if (f_item and f_item.text().strip()) or (b_item and b_item.text().strip()):
+                has_existing_kw = True
+                break
+        if has_existing_kw:
+            ans = QMessageBox.question(
+                self,
+                "タブへ貼り付け（上書き確認）",
+                f"タブ「{dst_name}」の内容を、コピーしたタブ「{self._copied_tab_source_name}」の内容で上書きしますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
+        weapon_names = self._get_weapon_names()
         self._updating_checks = True
         try:
-            dst_table.setRowCount(row_count)
-            for r in range(row_count):
-                src_key = src_table.item(r, 0)
-                dst_table.setItem(r, 0, self._create_key_cell_item(src_key.text() if src_key else ""))
-                for c in (1, 2):
-                    src_item = src_table.item(r, c)
-                    dst_table.setItem(r, c, QTableWidgetItem(src_item.text() if src_item else ""))
-
-                src_back = src_table.item(r, 3)
-                back_checked = bool(src_back and src_back.checkState() == Qt.CheckState.Checked)
-                dst_table.setItem(
-                    r,
-                    3,
-                    self._create_checkbox_item(
-                        checked=back_checked,
-                        tooltip="チェックすると、このキーが裏パレット切替ボタンとして機能します",
-                    ),
-                )
-
-                for w_idx, w_name in enumerate(weapon_names):
-                    col = _FIXED_COL_COUNT + w_idx
-                    src_w = src_table.item(r, col) if col < src_table.columnCount() else None
-                    w_checked = bool(src_w and src_w.checkState() == Qt.CheckState.Checked)
-                    dst_table.setItem(
-                        r,
-                        col,
-                        self._create_checkbox_item(
-                            checked=w_checked,
-                            tooltip=f"チェックすると、このキーを押したときに「{w_name}」タブへ切り替わります",
-                        ),
-                    )
+            table.setRowCount(len(self._copied_tab_rows))
+            for r, row_data in enumerate(self._copied_tab_rows):
+                self._write_row_to_table(table, r, row_data, weapon_names)
         finally:
             self._updating_checks = False
 
-    def _on_delete_weapon_tab(self) -> None:
-        count = self._weapon_tabs.count()
-        if count <= 1:
+    def _on_copy_selected_rows(self) -> None:
+        table = self._current_table()
+        if table is None:
             return
-        idx = self._weapon_tabs.currentIndex()
-        if idx < 0:
+        selected_rows = sorted({idx.row() for idx in table.selectedIndexes()})
+        if not selected_rows:
+            QMessageBox.information(self, "行未選択", "コピーする行を選択してください。")
             return
-        w_name = self._weapon_tabs.tabText(idx)
-        ans = QMessageBox.question(
-            self,
-            "武器タブを削除",
-            f"武器タブ「{w_name}」を削除しますか？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-
-        # タブを削除し、残りの全タブのテーブルから該当武器の切替列も削除
-        self._weapon_tabs.removeTab(idx)
-        remove_col = _FIXED_COL_COUNT + idx
-        for i in range(self._weapon_tabs.count()):
-            t = self._weapon_tabs.widget(i)
-            if isinstance(t, QTableWidget) and remove_col < t.columnCount():
-                t.removeColumn(remove_col)
+        self._copied_selected_rows = self._snapshot_table_rows(table, selected_rows)
         self._refresh_all_weapon_headers_and_buttons()
+
+    def _on_paste_rows(self) -> None:
+        table = self._current_table()
+        if table is None or not self._copied_selected_rows:
+            return
+        weapon_names = self._get_weapon_names()
+
+        # 既存テーブルの正規化キー → 行番号マップを作成（同一キーがあれば上書き、無ければ末尾追加）
+        existing_row_by_key: dict[str, int] = {}
+        for r in range(table.rowCount()):
+            k_item = table.item(r, 0)
+            norm = normalize_switch_expr(k_item.text()) if k_item else ""
+            if norm and norm not in existing_row_by_key:
+                existing_row_by_key[norm] = r
+
+        self._updating_checks = True
+        try:
+            for row_data in self._copied_selected_rows:
+                norm = normalize_switch_expr(row_data[0])
+                if norm and norm in existing_row_by_key:
+                    target_row = existing_row_by_key[norm]
+                else:
+                    target_row = table.rowCount()
+                    table.insertRow(target_row)
+                    if norm:
+                        existing_row_by_key[norm] = target_row
+                self._write_row_to_table(table, target_row, row_data, weapon_names)
+        finally:
+            self._updating_checks = False
 
     def _collect_form_to_preset(self, preset_id: str) -> ActionPreset:
         existing = self._manager.get(preset_id)
@@ -690,7 +628,7 @@ class PresetEditorDialog(QDialog):
 
         weapons: list[WeaponPalette] = []
         for tab_idx in range(weapon_count):
-            w_name = self._weapon_tabs.tabText(tab_idx).strip() or f"武器{tab_idx + 1}"
+            w_name = str(tab_idx + 1)
             table = self._weapon_tabs.widget(tab_idx)
             bindings: dict[str, str] = {}
             back_bindings: dict[str, str] = {}

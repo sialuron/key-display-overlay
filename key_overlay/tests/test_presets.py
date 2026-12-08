@@ -99,6 +99,7 @@ class TestPresets(unittest.TestCase):
             "PA3（裏）",
         )
         self.assertTrue(default.is_switch_key("KEY_R"))
+        self.assertEqual([w.name for w in default.weapons], ["1", "2", "3", "4", "5", "6"])
 
     def test_back_palette_hold_mode_and_history_snapshots(self) -> None:
         from key_overlay.config import OverlayConfig
@@ -251,7 +252,7 @@ class TestPresets(unittest.TestCase):
             loaded = mgr.get("hunter_multi")
             self.assertIsNotNone(loaded)
             assert loaded is not None
-            self.assertEqual([w.name for w in loaded.weapons[:3]], ["ソード", "ワイヤードランス", "パルチザン"])
+            self.assertEqual([w.name for w in loaded.weapons], ["1", "2", "3", "4", "5", "6"])
             self.assertEqual(loaded.normalized_weapon_switch_map, {"KEY_1": 0, "KEY_2": 1, "KEY_3": 2})
 
         # KeyHistoryEngine と連動し、武器切替キーでアクティブ武器と表示キーワードが切り替わる
@@ -273,14 +274,14 @@ class TestPresets(unittest.TestCase):
             "ソード通常",
         )
 
-        # キー 2 を押すと武器2（ワイヤードランス）へ切替
+        # キー 2 を押すと武器2へ切替
         engine.process_event(
             InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.PRESS, KeyCategory.ACTION, 1.1)
         )
         self.assertEqual(engine.active_weapon_index, 1)
         self.assertEqual(
             preset.resolve_for_badges(engine.entries[0].badges, weapon_index=engine.entries[0].weapon_index),
-            "武器切替: ワイヤードランス",
+            "武器切替: 2",
         )
 
         # 武器2 で LMB -> ワイヤー通常、過去のソード行は「ソード通常」のまま保持
