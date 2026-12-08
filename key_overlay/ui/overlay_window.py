@@ -45,6 +45,7 @@ from ..config import (
     compute_max_rows_for_height,
     compute_row_height_for_font,
 )
+from .. import __version__
 from ..history import KeyHistoryEngine
 from ..logger import JsonlInputLogger
 from ..models import (
@@ -1305,7 +1306,7 @@ class KeyOverlayWindow(QWidget):
 
     def _setup_tray(self) -> None:
         self._tray = QSystemTrayIcon(_create_tray_icon(), self)
-        self._tray.setToolTip("NGS Key Display Overlay (クリックで配置調整を切替)")
+        self._tray.setToolTip(f"NGS Key Display Overlay v{__version__} (クリックで配置調整を切替)")
 
         self._tray_menu = QMenu(self)
         menu = self._tray_menu
@@ -2392,7 +2393,7 @@ class KeyOverlayWindow(QWidget):
                 painter.fillPath(banner_path, banner_bg)
                 painter.setFont(self._font_banner)
                 painter.setPen(QColor(theme.text_on_accent))
-                banner_text = "大画面調整中（ドラッグ配置可）" if banner_w >= 165 else "横ログ中"
+                banner_text = f"大画面調整中 v{__version__}" if banner_w >= 145 else f"v{__version__}"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
                 top_y += _LOCK_BTN_HEIGHT + 6
 
@@ -2470,11 +2471,11 @@ class KeyOverlayWindow(QWidget):
                 painter.setPen(QColor(theme.text_on_accent))
                 if self.config.big_screen_mode:
                     if self.config.big_screen_log_layout == "both":
-                        banner_text = "大画面調整中（縦＋横・ドラッグ可）" if banner_w >= 175 else "縦＋横中"
+                        banner_text = f"大画面調整中 v{__version__}（縦＋横）" if banner_w >= 175 else f"v{__version__}"
                     else:
-                        banner_text = "大画面調整中（ドラッグ配置可）" if banner_w >= 165 else "大画面中"
+                        banner_text = f"大画面調整中 v{__version__}" if banner_w >= 145 else f"v{__version__}"
                 else:
-                    banner_text = "調整中: ドラッグ / 右下リサイズ" if banner_w >= 175 else "調整中"
+                    banner_text = f"調整中 v{__version__}: ドラッグ/リサイズ" if banner_w >= 175 else f"v{__version__}"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
                 top_y += _LOCK_BTN_HEIGHT + 6
 

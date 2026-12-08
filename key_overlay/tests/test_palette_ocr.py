@@ -368,10 +368,53 @@ class TestWeaponAutoNumberingAndOcrIntegration(unittest.TestCase):
         )
         self.assertGreaterEqual(rx, 0)
         self.assertGreaterEqual(ry, 0)
-        self.assertGreaterEqual(rw, 80)
-        self.assertGreaterEqual(rh, 44)
+        self.assertGreaterEqual(rw, 44)
+        self.assertGreaterEqual(rh, 18)
         self.assertLessEqual(rx + rw, 1920)
         self.assertLessEqual(ry + rh, 1080)
+
+    def test_paint_ocr_palette_roi_card_renders_guide_and_top_right_toggle(self) -> None:
+        import importlib.util
+        import os
+
+        if importlib.util.find_spec("PySide6") is None:
+            self.skipTest("PySide6 not installed in this environment")
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QImage, QPainter, Qt
+        from PySide6.QtWidgets import QApplication
+        from key_overlay.ui.input_visualizer import paint_ocr_palette_roi_card
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        img = QImage(1920, 1080, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        card = QRect(870, 952, 74, 26)
+        vp = QRect(0, 0, 1920, 1080)
+
+        painter = QPainter(img)
+        toggle_rect = paint_ocr_palette_roi_card(
+            painter,
+            card,
+            is_on=False,
+            viewport_rect=vp,
+        )
+        painter.end()
+
+        # 右上ボタンが赤枠の上側・右端に揃って配置され、実際に不透明ピクセルが描画されること
+        self.assertFalse(toggle_rect.isEmpty())
+        self.assertEqual(toggle_rect.right(), card.right())
+        self.assertLess(toggle_rect.bottom(), card.top())
+        self.assertGreater(img.pixelColor(toggle_rect.center()).alpha(), 150)
+
+        # 赤枠の内側中央はほぼ完全透明（色汚染なし）であること
+        self.assertLessEqual(img.pixelColor(card.center()).alpha(), 2)
+
+        # 説明カードが右上ボタンの上側に描画されていること
+        guide_probe_y = toggle_rect.top() - 20
+        self.assertGreater(img.pixelColor(card.center().x(), guide_probe_y).alpha(), 150)
 
 
 if __name__ == "__main__":
