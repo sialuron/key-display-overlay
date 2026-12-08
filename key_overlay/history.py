@@ -88,12 +88,23 @@ class KeyHistoryEngine:
         if self._active_weapon_index >= self._weapon_count:
             self._active_weapon_index = 0
 
-    def set_active_weapon_index(self, weapon_index: int) -> None:
-        if 0 <= weapon_index < self._weapon_count:
+    def set_active_weapon_index(self, weapon_index: int) -> bool:
+        if 0 <= weapon_index < self._weapon_count and self._active_weapon_index != weapon_index:
             self._active_weapon_index = weapon_index
+            return True
+        return False
+
+    def set_ocr_back_palette_override(self, enabled: bool | None) -> bool:
+        """OCR 自動判別による裏パレット強制上書き状態を設定する（None で既存キー判定へ戻す）。"""
+        prev = self.is_back_palette_active()
+        self._ocr_back_palette_override = None if enabled is None else bool(enabled)
+        return self.is_back_palette_active() != prev
 
     def is_back_palette_active(self) -> bool:
         """現在裏パレットが有効かどうかを返す。"""
+        override = getattr(self, "_ocr_back_palette_override", None)
+        if override is not None:
+            return bool(override)
         if not self._switch_codes:
             return False
         if self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:

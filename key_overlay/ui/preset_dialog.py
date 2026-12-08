@@ -28,8 +28,10 @@ from ..presets import (
     ActionPreset,
     PresetManager,
     WeaponPalette,
+    next_available_weapon_number,
     normalize_key_token,
     normalize_switch_expr,
+    parse_weapon_tab_number,
     sanitize_preset_id,
 )
 from .key_capture import KeyCaptureDialog
@@ -38,21 +40,21 @@ _FIXED_COL_COUNT = 4  # 0:キー, 1:表KW, 2:裏KW, 3:裏切替
 
 
 class _AddWeaponTabDialog(QDialog):
-    """新しい武器タブの名前と、コピー元タブ（任意）を選択する子ダイアログ。"""
+    """自動採番された武器タブ番号（1〜6）とコピー元タブ（任意）を確認・選択する子ダイアログ。"""
 
     def __init__(
         self,
         *,
-        default_name: str,
+        assigned_number: int,
         existing_weapon_names: list[str],
         default_copy_index: int = 0,
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.weapon_name: str = default_name
+        self.weapon_name: str = str(assigned_number)
         self.copy_source_index: int | None = None
 
-        self.setWindowTitle("武器タブを追加")
+        self.setWindowTitle("武器タブを追加（1〜6 自動採番）")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.resize(400, 170)
 
@@ -60,10 +62,10 @@ class _AddWeaponTabDialog(QDialog):
         root.setSpacing(10)
 
         name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("新しい武器名:"))
-        self._name_edit = QLineEdit(default_name)
-        self._name_edit.selectAll()
-        name_row.addWidget(self._name_edit, 1)
+        name_row.addWidget(QLabel("追加されるタブ番号:"))
+        num_lbl = QLabel(f"  {assigned_number}  （自動採番・変更不可）")
+        num_lbl.setStyleSheet("font-weight: bold; color: #0369A1; font-size: 13px;")
+        name_row.addWidget(num_lbl, 1)
         root.addLayout(name_row)
 
         copy_row = QHBoxLayout()
@@ -71,14 +73,16 @@ class _AddWeaponTabDialog(QDialog):
         self._copy_combo = QComboBox()
         self._copy_combo.addItem("コピーしない（標準の初期行で作成）", None)
         for idx, w_name in enumerate(existing_weapon_names):
-            self._copy_combo.addItem(f"{w_name} からコピー", idx)
+            self._copy_combo.addItem(f"タブ {w_name} からコピー", idx)
 
         if 0 <= default_copy_index < len(existing_weapon_names):
             self._copy_combo.setCurrentIndex(default_copy_index + 1)
         copy_row.addWidget(self._copy_combo, 1)
         root.addLayout(copy_row)
 
-        hint = QLabel("※コピー元を選ぶと、そのタブのキー設定・表/裏キーワード・切替設定を引き継ぎます。")
+        hint = QLabel(
+            "※武器タブはゲーム画面の武器番号（1〜6）と連動するため、空き番号が自動で割り当てられます。"
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #64748B; font-size: 11px;")
         root.addWidget(hint)
@@ -96,11 +100,6 @@ class _AddWeaponTabDialog(QDialog):
         root.addLayout(bottom)
 
     def _on_accept(self) -> None:
-        name = self._name_edit.text().strip()
-        if not name:
-            QMessageBox.warning(self, "武器名未入力", "新しい武器名（タブ名）を入力してください。")
-            return
-        self.weapon_name = name
         data = self._copy_combo.currentData()
         self.copy_source_index = int(data) if isinstance(data, int) else None
         self.accept()
@@ -173,17 +172,13 @@ class PresetEditorDialog(QDialog):
         mode_row.addStretch(1)
         root.addLayout(mode_row)
 
-        # 武器タブ管理バー（最大 6 武器）
+        # 武器タブ管理バー（最大 6 武器・1〜6 自動採番）
         weapon_bar = QHBoxLayout()
-        weapon_bar.addWidget(QLabel("武器タブ:"))
+        weapon_bar.addWidget(QLabel("武器タブ（1〜6 自動採番）:"))
 
         self._btn_add_weapon = QPushButton("＋ 武器タブ追加")
         self._btn_add_weapon.clicked.connect(self._on_add_weapon_tab)
         weapon_bar.addWidget(self._btn_add_weapon)
-
-        self._btn_rename_weapon = QPushButton("武器名を変更")
-        self._btn_rename_weapon.clicked.connect(self._on_rename_weapon_tab)
-        weapon_bar.addWidget(self._btn_rename_weapon)
 
         self._btn_del_weapon = QPushButton("選択タブを削除")
         self._btn_del_weapon.clicked.connect(self._on_delete_weapon_tab)
@@ -198,7 +193,7 @@ class PresetEditorDialog(QDialog):
         # ヒント
         hint = QLabel(
             "※「キー / 同時押し」欄をダブルクリック（または下の「⌨ キーを押して入力」）すると、実際にキー・マウス・同時押し長押しで登録できます。\n"
-            "※「→武器名」にチェックを入れたキーを押すと、その武器タブへ切り替わりログ表示も切り替わります（タブのダブルクリックでも武器名変更可）。"
+            "※新規タブはゲーム内の武器番号に合わせて 1〜6 が自動採番されます（OCR自動判別 ON 時は画面の番号に自動連動）。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #64748B; font-size: 11px;")
@@ -206,7 +201,6 @@ class PresetEditorDialog(QDialog):
 
         # 武器タブ QTabWidget（各タブに QTableWidget を格納）
         self._weapon_tabs = QTabWidget()
-        self._weapon_tabs.tabBarDoubleClicked.connect(self._on_rename_weapon_tab_at)
         root.addWidget(self._weapon_tabs, 1)
 
         # 行追加・キーキャプチャ・削除ボタン（現在選択中の武器タブに対して操作）
@@ -317,9 +311,9 @@ class PresetEditorDialog(QDialog):
             if isinstance(table, QTableWidget):
                 self._apply_table_headers(table, weapon_names)
         self._weapon_count_label.setText(f"{count} / {MAX_WEAPONS}")
-        self._btn_add_weapon.setEnabled(count < MAX_WEAPONS)
+        next_num = next_available_weapon_number(weapon_names)
+        self._btn_add_weapon.setEnabled(count < MAX_WEAPONS and next_num is not None)
         self._btn_del_weapon.setEnabled(count > 1)
-        self._btn_rename_weapon.setEnabled(count >= 1)
 
     def _on_table_item_changed(self, table: QTableWidget, item: QTableWidgetItem) -> None:
         """同一行内の武器切替チェックを排他制御し、他タブの同一キー行とも同期する。"""
@@ -519,28 +513,37 @@ class PresetEditorDialog(QDialog):
 
     def _on_add_weapon_tab(self) -> None:
         count = self._weapon_tabs.count()
-        if count >= MAX_WEAPONS:
+        existing_names = self._get_weapon_names()
+        next_num = next_available_weapon_number(existing_names)
+        if count >= MAX_WEAPONS or next_num is None:
             QMessageBox.information(
                 self,
                 "武器タブ上限",
-                f"PSO2:NGS の武器パレットに合わせて、登録できる武器タブは最大 {MAX_WEAPONS} 個までです。",
+                f"PSO2:NGS の武器パレットに合わせて、登録できる武器タブは 1〜{MAX_WEAPONS} の最大 {MAX_WEAPONS} 個までです。",
             )
             return
 
-        existing_names = self._get_weapon_names()
         dlg = _AddWeaponTabDialog(
-            default_name=f"武器{count + 1}",
+            assigned_number=next_num,
             existing_weapon_names=existing_names,
             default_copy_index=max(0, self._weapon_tabs.currentIndex()),
             parent=self,
         )
         if not dlg.exec():
             return
-        new_name = dlg.weapon_name
+        new_name = str(next_num)
         copy_src_idx = dlg.copy_source_index
 
-        # 既存タブのテーブル末尾に新しい武器切替チェックボックス列を追加
-        new_col_idx = _FIXED_COL_COUNT + count
+        # 番号順（1〜6）に並ぶ挿入位置を計算
+        insert_idx = count
+        for i, ename in enumerate(existing_names):
+            en = parse_weapon_tab_number(ename)
+            if en is not None and next_num < en:
+                insert_idx = i
+                break
+
+        # 既存タブのテーブルの対応位置に新しい武器切替チェックボックス列を挿入
+        new_col_idx = _FIXED_COL_COUNT + insert_idx
         self._updating_checks = True
         try:
             for i in range(count):
@@ -559,7 +562,8 @@ class PresetEditorDialog(QDialog):
         finally:
             self._updating_checks = False
 
-        weapon_names = existing_names + [new_name]
+        weapon_names = list(existing_names)
+        weapon_names.insert(insert_idx, new_name)
         new_table = self._create_weapon_table(weapon_names)
 
         src_table = (
@@ -594,7 +598,7 @@ class PresetEditorDialog(QDialog):
                 include_weapon_switch_rows=False,
             )
 
-        new_idx = self._weapon_tabs.addTab(new_table, new_name)
+        new_idx = self._weapon_tabs.insertTab(insert_idx, new_table, new_name)
         self._weapon_tabs.setCurrentIndex(new_idx)
         self._refresh_all_weapon_headers_and_buttons()
 
@@ -641,26 +645,6 @@ class PresetEditorDialog(QDialog):
                     )
         finally:
             self._updating_checks = False
-
-    def _on_rename_weapon_tab(self) -> None:
-        idx = self._weapon_tabs.currentIndex()
-        if idx >= 0:
-            self._on_rename_weapon_tab_at(idx)
-
-    def _on_rename_weapon_tab_at(self, idx: int) -> None:
-        if idx < 0 or idx >= self._weapon_tabs.count():
-            return
-        current_name = self._weapon_tabs.tabText(idx)
-        new_name, ok = QInputDialog.getText(
-            self,
-            "武器名を変更",
-            "新しい武器名（タブ名）:",
-            text=current_name,
-        )
-        if not ok or not new_name.strip():
-            return
-        self._weapon_tabs.setTabText(idx, new_name.strip())
-        self._refresh_all_weapon_headers_and_buttons()
 
     def _on_delete_weapon_tab(self) -> None:
         count = self._weapon_tabs.count()
@@ -770,7 +754,7 @@ class PresetEditorDialog(QDialog):
             w_palette.switch_keys = weapon_switch_lists[w_idx]
 
         if not weapons:
-            weapons = [WeaponPalette(name="武器1")]
+            weapons = [WeaponPalette(name="1")]
 
         return ActionPreset(
             preset_id=preset_id,
@@ -802,7 +786,7 @@ class PresetEditorDialog(QDialog):
             back_palette_mode=BACK_PALETTE_MODE_HOLD,
             weapons=[
                 WeaponPalette(
-                    name="武器1",
+                    name="1",
                     bindings={"LMB": "通常攻撃", "R": "裏パレット切替"},
                     back_bindings={"LMB": "PA3（裏）"},
                 )

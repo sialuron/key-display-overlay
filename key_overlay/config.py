@@ -32,6 +32,7 @@ BIG_SCREEN_PANEL_IDS = (
     "gamepad",
     "timer",
     "info",
+    "ocr_palette",
     "horizontal_log",
     "vertical_log",
 )
@@ -99,6 +100,7 @@ class OverlayConfig:
     big_screen_timer_stop_key: str = ""
     big_screen_show_info: bool = True
     big_screen_info_text: str = ""
+    ocr_auto_detect_enabled: bool = False
     big_screen_panel_positions: dict[str, list[float]] = field(default_factory=dict)
     big_screen_panel_sizes: dict[str, list[float]] = field(default_factory=dict)
 
@@ -186,6 +188,7 @@ class OverlayConfig:
         self.big_screen_timer_stop_key = str(self.big_screen_timer_stop_key or "").strip()[:64]
         self.big_screen_show_info = bool(self.big_screen_show_info)
         self.big_screen_info_text = str(self.big_screen_info_text or "").strip()[:120]
+        self.ocr_auto_detect_enabled = bool(self.ocr_auto_detect_enabled)
         cleaned_positions: dict[str, list[float]] = {}
         if isinstance(self.big_screen_panel_positions, dict):
             for panel_id, coords in self.big_screen_panel_positions.items():

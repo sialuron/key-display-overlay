@@ -186,6 +186,54 @@ def sanitize_preset_id(name: str) -> str:
     return base or "custom_preset"
 
 
+_FULLWIDTH_DIGIT_TRANS = str.maketrans("１２３４５６", "123456")
+
+
+def parse_weapon_tab_number(name: str) -> int | None:
+    """武器タブ名（`"1"`〜`"6"`、または互換形式 `"武器1"`〜`"武器6"`）からスロット番号 (1〜6) を取得する。"""
+    cleaned = str(name or "").strip().translate(_FULLWIDTH_DIGIT_TRANS)
+    if re.fullmatch(r"[1-6]", cleaned):
+        return int(cleaned)
+    m = re.fullmatch(r"武器\s*([1-6])", cleaned)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def next_available_weapon_number(existing_names: Iterable[str]) -> int | None:
+    """既存の武器タブ名一覧から、未使用の最小スロット番号（1〜6）を返す。空きがなければ None。"""
+    used: set[int] = set()
+    for name in existing_names:
+        num = parse_weapon_tab_number(name)
+        if num is not None:
+            used.add(num)
+    for candidate in range(1, MAX_WEAPONS + 1):
+        if candidate not in used:
+            return candidate
+    return None
+
+
+def resolve_weapon_index_for_number(
+    weapons: Iterable["WeaponPalette"],
+    weapon_number: int,
+) -> int | None:
+    """OCR 等で読み取った武器番号（1〜6）に対応する `weapons` インデックスを返す。
+
+    1. タブ名が `"1"`〜`"6"`（または `"武器1"`〜`"武器6"`）として一致するタブを最優先で返す。
+    2. 既存カスタム名プリセットとの互換のため、該当名が無ければ 1 始まりの位置 (`weapon_number - 1`) を返す。
+    """
+    if not (1 <= int(weapon_number) <= MAX_WEAPONS):
+        return None
+    weapon_list = list(weapons)
+    target = int(weapon_number)
+    for idx, wp in enumerate(weapon_list):
+        if parse_weapon_tab_number(wp.name) == target:
+            return idx
+    if target - 1 < len(weapon_list):
+        return target - 1
+    return None
+
+
 @dataclass
 class WeaponPalette:
     """1 つの武器タブに対応するキー・同時押しとアクションキーワードの定義。"""

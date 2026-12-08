@@ -353,7 +353,7 @@ def compute_big_screen_edit_panel_rect(
 ) -> tuple[int, int, int, int]:
     """大画面・横読みログ編集中のみ右上に表示するコンパクト編集パネルの矩形を返す。"""
     lx, _ly, lw, _lh = compute_big_screen_log_rect(screen_w, screen_h, preferred_log_width)
-    panel_h = min(max(180, int(screen_h)), 186)
+    panel_h = min(max(180, int(screen_h)), 220)
     return (lx, 0, lw, panel_h)
 
 
@@ -526,6 +526,7 @@ BIG_SCREEN_PANEL_MIN_SIZES: dict[str, tuple[int, int]] = {
     "gamepad": (120, 88),
     "timer": (136, 56),
     "info": (124, 54),
+    "ocr_palette": (80, 44),
     "horizontal_log": (220, 86),
     "vertical_log": (260, 220),
 }
@@ -643,6 +644,70 @@ def compute_big_screen_info_rect(
         y = max(8, safe_h - 6 - h)
 
     return (x, y, w, h)
+
+
+def compute_big_screen_ocr_palette_rect(
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int, int, int]:
+    """武器パレット OCR 監視枠（色判定＋武器番号 1〜6 認識）の既定矩形 `(x, y, w, h)` を計算する。
+
+    PSO2:NGS 下部中央の武器パレット枠（x≈44.3%〜57.0%, y≈87.3%〜99.0%）に初期配置する。
+    """
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+
+    x = int(round(safe_w * 0.443))
+    w = max(80, int(round(safe_w * 0.127)))
+    if x + w > safe_w - 4:
+        x = max(4, safe_w - 4 - w)
+
+    y = int(round(safe_h * 0.873))
+    h = max(44, min(240, int(round(safe_h * 0.117))))
+    if y + h > safe_h - 4:
+        y = max(4, safe_h - 4 - h)
+
+    return (x, y, w, h)
+
+
+def resolve_ocr_palette_screen_rect(
+    screen_w: int,
+    screen_h: int,
+    *,
+    custom_positions: dict[str, list[float]] | None = None,
+    custom_sizes: dict[str, list[float]] | None = None,
+) -> tuple[int, int, int, int]:
+    """カスタムサイズ・位置を反映した OCR 監視枠の最終矩形 `(x, y, w, h)` を返す。"""
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+    dx, dy, dw, dh = compute_big_screen_ocr_palette_rect(safe_w, safe_h)
+    min_w, min_h = BIG_SCREEN_PANEL_MIN_SIZES.get("ocr_palette", (80, 44))
+
+    if custom_sizes:
+        dims = custom_sizes.get("ocr_palette")
+        if isinstance(dims, (list, tuple)) and len(dims) == 2:
+            try:
+                nw, nh = float(dims[0]), float(dims[1])
+                if math.isfinite(nw) and math.isfinite(nh):
+                    dw = max(min(min_w, safe_w), min(safe_w, int(round(nw * safe_w))))
+                    dh = max(min(min_h, safe_h), min(safe_h, int(round(nh * safe_h))))
+                    dx = max(0, min(max(0, safe_w - dw), dx))
+                    dy = max(0, min(max(0, safe_h - dh), dy))
+            except (TypeError, ValueError):
+                pass
+
+    if custom_positions:
+        pos = custom_positions.get("ocr_palette")
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            try:
+                nx, ny = float(pos[0]), float(pos[1])
+                if math.isfinite(nx) and math.isfinite(ny):
+                    dx = max(0, min(max(0, safe_w - dw), int(round(nx * safe_w))))
+                    dy = max(0, min(max(0, safe_h - dh), int(round(ny * safe_h))))
+            except (TypeError, ValueError):
+                pass
+
+    return (dx, dy, dw, dh)
 
 
 class WaitTimerState:
@@ -977,6 +1042,10 @@ def resolve_big_screen_panel_rects(
 
     if edit_mode or show_info:
         rects["info"] = compute_big_screen_info_rect(safe_w, safe_h)
+
+    # OCR 監視枠はロック解除中（編集画面）のみ描画・ドラッグ配置対象に含める（ロック中は非表示で画面を隠さない）
+    if edit_mode:
+        rects["ocr_palette"] = compute_big_screen_ocr_palette_rect(safe_w, safe_h)
 
     # 1. カスタムサイズ（正規化幅・高）を安全にクランプ適用
     if custom_sizes:
