@@ -16,7 +16,7 @@ import sys
 import time
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -201,14 +201,22 @@ class LockToggleOverlayButton(QWidget):
 
     def _update_tooltip(self) -> None:
         if self._minimized:
-            self.setToolTip("最大化ボタン: クリックでオーバーレイを元の状態へ戻す（右クリックでメニュー）")
+            self.setToolTip("最大化ボタン: クリックですべての項目を元の画面へ戻す（右クリックでメニュー）")
         else:
             self.setToolTip(
                 "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
                 "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
                 "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）\n"
-                "最小化ボタン（—）: ツール全体を隠して最大化ボタンのみ残す"
+                "縮小化ボタン（—）: すべての項目を閉じて最小化（再クリックで最大化）"
             )
+
+    def set_bar_geometry(self, x: int, y: int, width: int, height: int) -> None:
+        """サイズと位置を 1 ステップで同期更新し、最小化⇔最大化切替時の横ジャンプを防ぐ。"""
+        if self.minimumWidth() != width or self.maximumWidth() != width or self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setMinimumSize(width, height)
+            self.setMaximumSize(width, height)
+        if self.x() != x or self.y() != y or self.width() != width or self.height() != height:
+            self.setGeometry(x, y, width, height)
 
     def set_state(
         self,
@@ -239,8 +247,6 @@ class LockToggleOverlayButton(QWidget):
         self._theme = next_theme
         if minimized_changed:
             self._hovered_part = None
-            target_w = _RESTORE_BTN_WIDTH if minimized else _FLOATING_BAR_WIDTH
-            self.setFixedSize(target_w, _LOCK_BTN_HEIGHT)
             self._update_tooltip()
         if changed:
             self.update()
@@ -800,6 +806,13 @@ class KeyOverlayWindow(QWidget):
         self._timer_controls.close()
         super().closeEvent(event)
 
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isVisible() and not self._minimized:
+            # 編集画面中のクリック等でメインウィンドウが前面化しても、右上フローティングバー（縮小化ボタン等）を常に手前に保つ
+            self._refresh_topmost_z_order()
+            QTimer.singleShot(0, self._refresh_topmost_z_order)
+
     def _sync_layout_metrics(self) -> None:
         """現在のフォントサイズとウィンドウ縦幅に合わせて行高と最大ログ行数を自動調整する。"""
         self.config.row_height = compute_row_height_for_font(self.config.font_size)
@@ -891,12 +904,17 @@ class KeyOverlayWindow(QWidget):
         timer_ctrl = getattr(self, "_timer_controls", None)
         if timer_ctrl is not None and timer_ctrl.isVisible():
             front_hwnds.append(int(timer_ctrl.winId()))
+        # ロック中・編集中を問わず、メインウィンドウが表示中ならフローティングバーを確実に手前へ配置する
         back_hwnd = (
             int(self.winId())
-            if self._click_through and self.isVisible() and not self._minimized
+            if self.isVisible() and not self._minimized
             else None
         )
-        keep_window_stack_topmost(front_hwnds, back_hwnd)
+        if not keep_window_stack_topmost(front_hwnds, back_hwnd):
+            if lock_btn is not None and lock_btn.isVisible():
+                lock_btn.raise_()
+            if timer_ctrl is not None and timer_ctrl.isVisible():
+                timer_ctrl.raise_()
 
     def _sync_timer_controls(self, *, show: bool = False) -> None:
         """大画面ロック中に待機タイマーの当たり判定レイヤーをカード下部へ同期配置する。"""
@@ -996,7 +1014,7 @@ class KeyOverlayWindow(QWidget):
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
         self._sync_floating_controls_state()
-        btn_x, btn_y, _btn_w, _btn_h = compute_floating_bar_geometry(
+        btn_x, btn_y, btn_w, btn_h = compute_floating_bar_geometry(
             self.x(),
             self.y(),
             self.width(),
@@ -1006,7 +1024,7 @@ class KeyOverlayWindow(QWidget):
             height=_LOCK_BTN_HEIGHT,
             margin=8,
         )
-        self._lock_button.move(btn_x, btn_y)
+        self._lock_button.set_bar_geometry(btn_x, btn_y, btn_w, btn_h)
         if show or self.isVisible() or self._minimized:
             if not self._lock_button.isVisible():
                 self._lock_button.show()
@@ -1015,7 +1033,7 @@ class KeyOverlayWindow(QWidget):
             self._refresh_topmost_z_order()
 
     def _set_minimized(self, minimized: bool) -> None:
-        """ツール全体を隠して右上の最大化ボタンだけ残す最小化状態と通常表示を切り替える。"""
+        """ロック中・編集中を問わず全項目を閉じて右上の最大化ボタンだけ残す最小化状態と通常表示を切り替える。"""
         minimized = bool(minimized)
         if minimized == self._minimized:
             return
@@ -1023,6 +1041,10 @@ class KeyOverlayWindow(QWidget):
         if hasattr(self, "_act_minimize") and self._act_minimize.isChecked() != minimized:
             self._act_minimize.setChecked(minimized)
         if minimized:
+            for menu_attr in ("_tray_menu", "_preset_menu", "_theme_menu"):
+                popup = getattr(self, menu_attr, None)
+                if popup is not None and popup.isVisible():
+                    popup.hide()
             self._dragging = False
             self._resizing = False
             self._dragging_panel_id = None
@@ -1031,6 +1053,7 @@ class KeyOverlayWindow(QWidget):
             self._active_snap_guides = []
             self._hovered_btn = None
             self._hovered_panel_id = None
+            self.unsetCursor()
             self._timer_controls.hide()
             self.hide()
             self._sync_lock_button(show=True)
@@ -1794,6 +1817,8 @@ class KeyOverlayWindow(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if self._click_through:
             return
+        # 編集画面中のクリックでメインウィンドウが最前面化しても、右上フローティングバーを手前に維持
+        QTimer.singleShot(0, self._refresh_topmost_z_order)
         if event.button() == Qt.MouseButton.RightButton:
             # 右クリックですぐロックに戻せるようにする
             self._act_edit_mode.setChecked(False)
