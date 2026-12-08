@@ -381,8 +381,8 @@ class TestWeaponAutoNumberingAndOcrIntegration(unittest.TestCase):
             self.skipTest("PySide6 not installed in this environment")
 
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtCore import QRect
-        from PySide6.QtGui import QImage, QPainter, Qt
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QImage, QPainter
         from PySide6.QtWidgets import QApplication
         from key_overlay.ui.input_visualizer import paint_ocr_palette_roi_card
 
