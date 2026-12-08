@@ -203,6 +203,7 @@ class LockToggleOverlayButton(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAutoFillBackground(False)
         self.setMouseTracking(True)
         self.setFixedSize(_FLOATING_BAR_WIDTH, _LOCK_BTN_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -312,6 +313,10 @@ class LockToggleOverlayButton(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.restore()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         font = QFont(self._font_family, 8, QFont.Weight.Bold)
@@ -586,6 +591,10 @@ class WaitTimerFloatingControls(QWidget):
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.restore()
         painter.setPen(Qt.PenStyle.NoPen)
         # alpha=1 (0.4% 不透明) は目視で完全に透明だが Win32 レイヤードウィンドウのクリック判定を有効にする
         painter.setBrush(QColor(0, 0, 0, 1))
@@ -777,6 +786,7 @@ class KeyOverlayWindow(QWidget):
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAutoFillBackground(False)
         self.setMouseTracking(True)
         self.setMinimumSize(260, 200)
         self._applying_big_screen = True
@@ -1643,7 +1653,7 @@ class KeyOverlayWindow(QWidget):
             self.raise_()
         self._sync_lock_button()
         if not self._minimized:
-            self.update()
+            self.repaint()
 
     def _on_toggle_wasd_direction(self, checked: bool) -> None:
         self.config.wasd_as_direction = checked
@@ -2301,10 +2311,17 @@ class KeyOverlayWindow(QWidget):
     # --- カスタム描画 (格ゲー風キーディスプレイ) ---
     def paintEvent(self, _event) -> None:  # noqa: N802
         painter = QPainter(self)
+        full_rect = self.rect()
+        # Windows の WS_EX_LAYERED + WA_TranslucentBackground 環境で前フレームの
+        # 編集枠・ツールバー・履歴残像がバッキングストアに残らないよう毎フレーム完全透過で初期化する
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(full_rect, Qt.GlobalColor.transparent)
+        painter.restore()
+
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
-        full_rect = self.rect()
         now = time.monotonic()
         theme = self._theme
         is_big_horizontal = (
