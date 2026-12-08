@@ -1709,15 +1709,23 @@ def paint_ocr_palette_roi_card(
     hovered_device: str | None = None,
     dragging_device: str | None = None,
     font_family: str = "Segoe UI",
+    viewport_rect: QRect | None = None,
 ) -> QRect:
     """ロック解除中（編集画面）のみ描画する OCR 武器番号＋周囲色監視枠を描画し、ON/OFF ボタン矩形を返す。
 
-    枠内は一切着色せず（クリック判定用の極微 alpha=1 のみ）完全に透過させることで、
-    編集中に OCR の色判定（表：紺／裏：オレンジ）へ自ウィンドウの色が混ざるのを防ぐ。
-    ステータス表示と ON/OFF ボタンは監視枠のすぐ外側（上側、余白不足時は下側）へ配置する。
+    - 監視枠（赤枠）の内側は着色せず（クリック判定用の極微 alpha=1 のみ）完全に透過させ、
+      編集中に OCR の色判定（表：紺／裏：オレンジ）へ自ウィンドウの色が混ざるのを防ぐ。
+    - 赤枠のすぐ右上に「OCR ON / OFF」切替ボタンと現在状態ピルを配置する。
+    - 赤枠のすぐ外側（上側、画面上端付近では下側）に、何を囲めば武器切替・表裏切替を
+      読み取るのか一目で分かる説明カードを表示する。
     """
     active_theme = theme if theme is not None else get_theme(None)
     rf = QRectF(card_rect)
+    vp = viewport_rect if viewport_rect is not None else painter.viewport()
+    vp_left = vp.left() + 4
+    vp_right = vp.right() - 4
+    vp_top = vp.top() + 4
+    vp_bottom = vp.bottom() - 4
 
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1731,75 +1739,155 @@ def paint_ocr_palette_roi_card(
     if is_on:
         border_col = QColor("#F97316") if detected_back_palette else QColor("#EF4444")
     else:
-        border_col = QColor("#94A3B8")
+        border_col = QColor(239, 68, 68, 195)
 
     is_active_drag = dragging_device == "ocr_palette"
     is_hover = hovered_device == "ocr_palette"
     pen_style = Qt.PenStyle.SolidLine if (is_active_drag or is_on) else Qt.PenStyle.DashLine
-    pen_w = 2.2 if is_active_drag else (1.8 if (is_on or is_hover) else 1.5)
+    pen_w = 2.4 if is_active_drag else (2.0 if (is_on or is_hover) else 1.7)
     painter.setPen(QPen(border_col, pen_w, pen_style))
     painter.drawPath(box_path)
 
     # 右下リサイズグリップ（極小・外周角のみ）
-    painter.setPen(QPen(QColor(active_theme.accent) if is_on else QColor("#CBD5E1"), 1.5))
+    painter.setPen(QPen(QColor(active_theme.accent) if is_on else QColor("#FCA5A5"), 1.6))
     rx2 = card_rect.right() - 1
     ry2 = card_rect.bottom() - 1
     painter.drawLine(rx2 - 6, ry2, rx2, ry2 - 6)
     painter.drawLine(rx2 - 3, ry2, rx2, ry2 - 3)
 
-    # 監視枠の外側（上側、画面上端付近なら下側）にステータス＋ON/OFF バーを配置
-    bar_h = 18
-    bar_gap = 3
-    bar_y = card_rect.top() - bar_h - bar_gap
-    if bar_y < 2:
-        bar_y = card_rect.bottom() + bar_gap
+    # --- 赤枠のすぐ右上: 「OCR ON / OFF」ボタン ＋ ステータス表示ピル ---
+    bar_h = 20
+    bar_gap = 4
+    place_above = (card_rect.top() - bar_h - bar_gap) >= vp_top
+    bar_y = (card_rect.top() - bar_h - bar_gap) if place_above else (card_rect.bottom() + bar_gap)
 
-    if is_on:
-        pal_txt = "裏(橙)" if detected_back_palette else "表"
-        num_txt = f"#{detected_weapon_number}" if detected_weapon_number is not None else "#-"
-        status_txt = f"OCR:{pal_txt} {num_txt}"
-        pill_fg = QColor("#FDE68A") if detected_back_palette else QColor("#E0F2FE")
-    else:
-        status_txt = "OCR:OFF"
-        pill_fg = QColor("#CBD5E1")
+    btn_font = QFont(font_family, 7, QFont.Weight.Bold)
+    painter.setFont(btn_font)
+    btn_fm = QFontMetrics(btn_font)
+    btn_txt = "OCR ON" if is_on else "OCR OFF"
+    btn_w = max(54, btn_fm.horizontalAdvance(btn_txt) + 14)
 
-    st_font = QFont(font_family, 7, QFont.Weight.Bold)
-    painter.setFont(st_font)
-    fm = QFontMetrics(st_font)
-    st_w = fm.horizontalAdvance(status_txt) + 10
-    btn_w = 34
-    btn_gap = 3
+    # 赤枠の右上に揃えて配置（画面外にはみ出さないようクランプ）
+    toggle_x = card_rect.right() - btn_w + 1
+    if toggle_x + btn_w > vp_right:
+        toggle_x = vp_right - btn_w
+    if toggle_x < vp_left:
+        toggle_x = vp_left
+    toggle_rect = QRect(int(toggle_x), int(bar_y), int(btn_w), bar_h)
 
-    st_rect = QRectF(card_rect.left(), bar_y, st_w, bar_h)
-    st_path = QPainterPath()
-    st_path.addRoundedRect(st_rect, 4, 4)
-    painter.fillPath(st_path, QColor(15, 23, 42, 215))
-    painter.setPen(QPen(border_col, 1.0))
-    painter.drawPath(st_path)
-    painter.setPen(pill_fg)
-    painter.drawText(st_rect, Qt.AlignmentFlag.AlignCenter, status_txt)
-
-    toggle_rect = QRect(int(st_rect.right()) + btn_gap, bar_y, btn_w, bar_h)
     btn_path = QPainterPath()
     btn_path.addRoundedRect(QRectF(toggle_rect), 4, 4)
     if is_on:
-        bg = QColor(5, 150, 105, 245 if hovered_toggle else 215)
+        bg = QColor(5, 150, 105, 248 if hovered_toggle else 225)
         bdr = QColor("#6EE7B7")
         fg = QColor("#FFFFFF")
-        txt = "ON"
     else:
-        bg = QColor(51, 65, 85, 235 if hovered_toggle else 205)
-        bdr = QColor("#94A3B8") if hovered_toggle else QColor("#64748B")
-        fg = QColor("#E2E8F0")
-        txt = "OFF"
+        bg = QColor(51, 65, 85, 245 if hovered_toggle else 215)
+        bdr = QColor("#FCA5A5") if hovered_toggle else QColor("#94A3B8")
+        fg = QColor("#F1F5F9")
     painter.fillPath(btn_path, bg)
-    painter.setPen(QPen(bdr, 1.0))
+    painter.setPen(QPen(bdr, 1.2 if (is_on or hovered_toggle) else 1.0))
     painter.drawPath(btn_path)
     painter.setPen(fg)
-    painter.drawText(toggle_rect, Qt.AlignmentFlag.AlignCenter, txt)
+    painter.drawText(toggle_rect, Qt.AlignmentFlag.AlignCenter, btn_txt)
+
+    # ボタン左隣に現在の認識結果ピルを表示
+    if is_on:
+        pal_txt = "裏(橙)" if detected_back_palette else "表(紺)"
+        num_txt = f"#{detected_weapon_number}" if detected_weapon_number is not None else "#-"
+        status_txt = f"{pal_txt} {num_txt}"
+        pill_fg = QColor("#FDE68A") if detected_back_palette else QColor("#E0F2FE")
+    else:
+        status_txt = "停止中"
+        pill_fg = QColor("#CBD5E1")
+
+    st_w = btn_fm.horizontalAdvance(status_txt) + 12
+    st_x = toggle_rect.left() - 4 - st_w
+    if st_x >= vp_left:
+        st_rect = QRectF(st_x, bar_y, st_w, bar_h)
+        st_path = QPainterPath()
+        st_path.addRoundedRect(st_rect, 4, 4)
+        painter.fillPath(st_path, QColor(15, 23, 42, 225))
+        painter.setPen(QPen(border_col, 1.0))
+        painter.drawPath(st_path)
+        painter.setPen(pill_fg)
+        painter.drawText(st_rect, Qt.AlignmentFlag.AlignCenter, status_txt)
+
+    # --- 説明カード（赤枠の意味と囲む範囲を分かりやすく表示・赤枠の外側に配置） ---
+    title_font = QFont(font_family, 8, QFont.Weight.Bold)
+    body_font = QFont(font_family, 7)
+    title_fm = QFontMetrics(title_font)
+    body_fm = QFontMetrics(body_font)
+
+    title_text = "■ 赤枠: 武器パレット OCR 自動判別エリア"
+    body_lines = (
+        "赤枠で「武器番号(1〜6)」と「周囲の色」だけを囲んでください",
+        "・枠内の白数字(1〜6) → 対応する武器タブへ自動切替",
+        "・枠内の周囲の色(紺⇔橙) → 表／裏パレットを自動切替",
+    )
+
+    pad_x = 10
+    pad_y = 6
+    title_h = max(15, title_fm.height())
+    line_h = max(13, body_fm.height() + 1)
+    content_w = max(
+        title_fm.horizontalAdvance(title_text),
+        *(body_fm.horizontalAdvance(line) for line in body_lines),
+    )
+    guide_w = content_w + pad_x * 2
+    guide_h = pad_y * 2 + title_h + 3 + line_h * len(body_lines)
+
+    # 横位置: 赤枠の中央上へ揃えつつ画面内にクランプ
+    guide_x = card_rect.center().x() - guide_w // 2
+    if guide_x + guide_w > vp_right:
+        guide_x = vp_right - guide_w
+    if guide_x < vp_left:
+        guide_x = vp_left
+
+    # 縦位置: 基本は右上バーのさらに上側、上余白が足りなければ赤枠の下側へ配置
+    guide_above_y = bar_y - guide_h - 4 if place_above else (card_rect.top() - guide_h - 4)
+    guide_below_y = (
+        (card_rect.bottom() + 4)
+        if place_above
+        else (bar_y + bar_h + 4)
+    )
+    if guide_above_y >= vp_top:
+        guide_y = guide_above_y
+    elif guide_below_y + guide_h <= vp_bottom:
+        guide_y = guide_below_y
+    else:
+        guide_y = max(vp_top, min(vp_bottom - guide_h, guide_above_y))
+
+    guide_rect = QRectF(guide_x, guide_y, guide_w, guide_h)
+    guide_path = QPainterPath()
+    guide_path.addRoundedRect(guide_rect, 6, 6)
+    painter.fillPath(guide_path, QColor(15, 23, 42, 232))
+    painter.setPen(QPen(border_col, 1.2))
+    painter.drawPath(guide_path)
+
+    cur_y = guide_y + pad_y
+    painter.setFont(title_font)
+    painter.setPen(QColor("#FDE68A") if (is_on and detected_back_palette) else QColor("#FCA5A5"))
+    painter.drawText(
+        QRectF(guide_x + pad_x, cur_y, content_w, title_h),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        title_text,
+    )
+    cur_y += title_h + 3
+
+    painter.setFont(body_font)
+    for idx, line in enumerate(body_lines):
+        painter.setPen(QColor("#F8FAFC") if idx == 0 else QColor("#CBD5E1"))
+        painter.drawText(
+            QRectF(guide_x + pad_x, cur_y, content_w, line_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            line,
+        )
+        cur_y += line_h
 
     painter.restore()
     return toggle_rect
+
 
 
 

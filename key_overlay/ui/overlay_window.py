@@ -2767,6 +2767,7 @@ class KeyOverlayWindow(QWidget):
                 hovered_device=self._hovered_panel_id,
                 dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
                 font_family=self.config.font_family,
+                viewport_rect=full_rect,
             )
             self._viz_toggle_rects["ocr_palette"] = ocr_toggle_rect
 
