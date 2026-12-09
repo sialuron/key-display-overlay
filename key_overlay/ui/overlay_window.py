@@ -1355,7 +1355,7 @@ class KeyOverlayWindow(QWidget):
         act_edit_info_text.triggered.connect(self._on_edit_info_text)
         big_dev_menu.addAction(act_edit_info_text)
 
-        self._act_ocr_auto_detect = QAction("OCR自動判別（武器番号・裏パレット）", self)
+        self._act_ocr_auto_detect = QAction("武器切替＆表裏パレット自動認識機能", self)
         self._act_ocr_auto_detect.setCheckable(True)
         self._act_ocr_auto_detect.setChecked(self.config.ocr_auto_detect_enabled)
         self._act_ocr_auto_detect.triggered.connect(self._set_ocr_auto_detect_enabled)
@@ -3188,8 +3188,13 @@ class KeyOverlayWindow(QWidget):
         painter.setFont(label_font)
         painter.setPen(QColor(theme.text_secondary))
         x = 14
-        label_w = 60
-        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, "OCR判別")
+        if width >= 340:
+            label_text = "武器＆表裏自動認識"
+            label_w = 118
+        else:
+            label_text = "自動認識"
+            label_w = 56
+        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, label_text)
         x += label_w + 4
 
         is_on = self.config.ocr_auto_detect_enabled
@@ -3211,7 +3216,7 @@ class KeyOverlayWindow(QWidget):
                 bg = bg.darker(108) if theme.is_light else bg.lighter(122)
             border = QColor(theme.accent) if is_hover else QColor(theme.surface_border)
             fg = QColor(theme.text_primary) if is_hover else QColor(theme.text_secondary)
-            btn_label = "OFF（既存キー判別）"
+            btn_label = "OFF（既存キー判別）" if btn_w >= 136 else "OFF（キー判別）"
 
         painter.fillPath(btn_path, bg)
         painter.setPen(QPen(border, 1.2 if is_on else 1.0))

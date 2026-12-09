@@ -1765,8 +1765,8 @@ def paint_ocr_palette_roi_card(
     btn_font = QFont(font_family, 7, QFont.Weight.Bold)
     painter.setFont(btn_font)
     btn_fm = QFontMetrics(btn_font)
-    btn_txt = "OCR ON" if is_on else "OCR OFF"
-    btn_w = max(54, btn_fm.horizontalAdvance(btn_txt) + 14)
+    btn_txt = "自動認識 ON" if is_on else "自動認識 OFF"
+    btn_w = max(72, btn_fm.horizontalAdvance(btn_txt) + 14)
 
     # 赤枠の右上に揃えて配置（画面外にはみ出さないようクランプ）
     toggle_x = card_rect.right() - btn_w + 1
@@ -1820,7 +1820,7 @@ def paint_ocr_palette_roi_card(
     title_fm = QFontMetrics(title_font)
     body_fm = QFontMetrics(body_font)
 
-    title_text = "■ 赤枠: 武器パレット OCR 自動判別（ドラッグ移動可）"
+    title_text = "■ 武器切替＆表裏パレット自動認識機能（ドラッグ移動可）"
     body_lines = (
         "赤枠で「武器番号(1〜6)」と「周囲の色」だけを囲んでください",
         "・枠内の白数字(1〜6) → 対応する武器タブへ自動切替",
