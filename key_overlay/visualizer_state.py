@@ -371,7 +371,7 @@ def compute_big_screen_edit_panel_rect(
     safe_h = max(240, int(screen_h))
     max_w = max(260, safe_w - 320) if safe_w >= 620 else max(240, safe_w // 2)
     panel_w = min(max(300, int(preferred_log_width)), max_w)
-    panel_h = min(max(180, safe_h), 220)
+    panel_h = min(max(180, safe_h), 296)
     return (safe_w - panel_w, 0, panel_w, panel_h)
 
 
@@ -1104,6 +1104,67 @@ def resolve_big_screen_panel_rects(
             rects[panel_id] = (cx, cy, dw, dh)
 
     return rects
+
+
+@dataclass(frozen=True)
+class FloatingBarLayout:
+    """右上の常時操作ボタンバー（大画面・配信・ロック・最小化/最大化）の寸法定義。"""
+
+    big_screen_w: int
+    streamer_w: int
+    lock_w: int
+    minimize_w: int
+    restore_w: int
+    inner_gap: int
+    height: int
+    font_pt: int
+    corner_radius: float
+    border_width: float
+
+    @property
+    def full_width(self) -> int:
+        return (
+            self.big_screen_w
+            + self.inner_gap
+            + self.streamer_w
+            + self.inner_gap
+            + self.lock_w
+            + self.inner_gap
+            + self.minimize_w
+        )
+
+
+def compute_floating_bar_layout(*, big_screen: bool) -> FloatingBarLayout:
+    """通常モード／大画面モードに応じた右上フローティング操作バーのレイアウトを返す。
+
+    大画面モードでは初めて見るユーザーでも右上のロックボタン等へ即座に気づけるよう、
+    通常モードの約 2.5 倍のボタンサイズ（588×70px・17pt 太字）で表示する。
+    """
+    if big_screen:
+        return FloatingBarLayout(
+            big_screen_w=160,
+            streamer_w=160,
+            lock_w=170,
+            minimize_w=74,
+            restore_w=170,
+            inner_gap=8,
+            height=70,
+            font_pt=17,
+            corner_radius=12.0,
+            border_width=2.4,
+        )
+    return FloatingBarLayout(
+        big_screen_w=64,
+        streamer_w=64,
+        lock_w=68,
+        minimize_w=30,
+        restore_w=68,
+        inner_gap=4,
+        height=28,
+        font_pt=8,
+        corner_radius=6.0,
+        border_width=1.5,
+    )
 
 
 def compute_floating_bar_geometry(

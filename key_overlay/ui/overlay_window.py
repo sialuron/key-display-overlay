@@ -66,6 +66,7 @@ from ..presets import (
 )
 from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import (
+    FloatingBarLayout,
     InputVisualizerState,
     SnapGuide,
     TimerHotkeyMatcher,
@@ -74,6 +75,7 @@ from ..visualizer_state import (
     compute_big_screen_horizontal_log_rect,
     compute_big_screen_log_rect,
     compute_floating_bar_geometry,
+    compute_floating_bar_layout,
     evaluate_info_ticker_frame,
     resolve_big_screen_panel_rects,
     resolve_ocr_palette_screen_rect,
@@ -101,22 +103,8 @@ from .streamer_dialog import StreamerModeDialog
 from .timer_dialog import TimerSettingsDialog
 
 _RESIZE_HANDLE_SIZE = 18
-_BIG_SCREEN_BTN_WIDTH = 64
-_STREAMER_BTN_WIDTH = 64
-_LOCK_BTN_WIDTH = 68
-_MINIMIZE_BTN_WIDTH = 30
-_RESTORE_BTN_WIDTH = 68
-_FLOATING_INNER_GAP = 4
-_FLOATING_BAR_WIDTH = (
-    _BIG_SCREEN_BTN_WIDTH
-    + _FLOATING_INNER_GAP
-    + _STREAMER_BTN_WIDTH
-    + _FLOATING_INNER_GAP
-    + _LOCK_BTN_WIDTH
-    + _FLOATING_INNER_GAP
-    + _MINIMIZE_BTN_WIDTH
-)
-_LOCK_BTN_HEIGHT = 28
+_BANNER_HEIGHT = 28
+_NOW_BAR_HEIGHT = 28
 _LOCK_BTN_GAP = 6
 
 
@@ -157,6 +145,8 @@ class LockToggleOverlayButton(QWidget):
 
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
+    大画面モードでは初めて見るユーザーでも迷わず気付けるよう約 2.5 倍の大型ボタンで描画し、
+    すべてのボタンを透過なしの塗りつぶしカラーで視認性を確保する。
     最小化時はツール本体を隠し、右上の「最大化」ボタンだけを残してワンタッチで復元できる。
     """
 
@@ -186,14 +176,13 @@ class LockToggleOverlayButton(QWidget):
         self._minimized = False
         self._hovered_part: str | None = None
 
-        self._big_screen_rect = QRect(0, 0, _BIG_SCREEN_BTN_WIDTH, _LOCK_BTN_HEIGHT)
-        streamer_x = _BIG_SCREEN_BTN_WIDTH + _FLOATING_INNER_GAP
-        self._streamer_rect = QRect(streamer_x, 0, _STREAMER_BTN_WIDTH, _LOCK_BTN_HEIGHT)
-        lock_x = streamer_x + _STREAMER_BTN_WIDTH + _FLOATING_INNER_GAP
-        self._lock_rect = QRect(lock_x, 0, _LOCK_BTN_WIDTH, _LOCK_BTN_HEIGHT)
-        minimize_x = lock_x + _LOCK_BTN_WIDTH + _FLOATING_INNER_GAP
-        self._minimize_rect = QRect(minimize_x, 0, _MINIMIZE_BTN_WIDTH, _LOCK_BTN_HEIGHT)
-        self._restore_rect = QRect(0, 0, _RESTORE_BTN_WIDTH, _LOCK_BTN_HEIGHT)
+        self._layout: FloatingBarLayout = compute_floating_bar_layout(big_screen=False)
+        self._big_screen_rect = QRect()
+        self._streamer_rect = QRect()
+        self._lock_rect = QRect()
+        self._minimize_rect = QRect()
+        self._restore_rect = QRect()
+        self._rebuild_button_rects()
 
         self.setWindowTitle("NGS Key Display Floating Controls")
         self.setWindowFlags(
@@ -206,9 +195,23 @@ class LockToggleOverlayButton(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAutoFillBackground(False)
         self.setMouseTracking(True)
-        self.setFixedSize(_FLOATING_BAR_WIDTH, _LOCK_BTN_HEIGHT)
+        self.setFixedSize(self._layout.full_width, self._layout.height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._update_tooltip()
+
+    def _rebuild_button_rects(self) -> None:
+        layout = compute_floating_bar_layout(big_screen=self._big_screen)
+        self._layout = layout
+        h = layout.height
+        gap = layout.inner_gap
+        self._big_screen_rect = QRect(0, 0, layout.big_screen_w, h)
+        streamer_x = layout.big_screen_w + gap
+        self._streamer_rect = QRect(streamer_x, 0, layout.streamer_w, h)
+        lock_x = streamer_x + layout.streamer_w + gap
+        self._lock_rect = QRect(lock_x, 0, layout.lock_w, h)
+        minimize_x = lock_x + layout.lock_w + gap
+        self._minimize_rect = QRect(minimize_x, 0, layout.minimize_w, h)
+        self._restore_rect = QRect(0, 0, layout.restore_w, h)
 
     def _update_tooltip(self) -> None:
         if self._minimized:
@@ -222,12 +225,15 @@ class LockToggleOverlayButton(QWidget):
             )
 
     def set_bar_geometry(self, x: int, y: int, width: int, height: int) -> None:
-        """サイズと位置を 1 ステップで同期更新し、最小化⇔最大化切替時の横ジャンプを防ぐ。"""
+        """サイズと位置を 1 ステップで同期更新し、最小化⇔最大化・通常⇔大画面切替時のズレを防ぐ。"""
+        size_changed = self.width() != width or self.height() != height
         if self.minimumWidth() != width or self.maximumWidth() != width or self.minimumHeight() != height or self.maximumHeight() != height:
             self.setMinimumSize(width, height)
             self.setMaximumSize(width, height)
-        if self.x() != x or self.y() != y or self.width() != width or self.height() != height:
+        if self.x() != x or self.y() != y or size_changed:
             self.setGeometry(x, y, width, height)
+        if size_changed:
+            self.update()
 
     def set_state(
         self,
@@ -240,11 +246,13 @@ class LockToggleOverlayButton(QWidget):
         theme: ThemePalette | None = None,
     ) -> None:
         next_theme = theme if theme is not None else self._theme
+        big_screen = bool(big_screen)
         minimized = bool(minimized)
+        big_screen_changed = self._big_screen != big_screen
         minimized_changed = self._minimized != minimized
         changed = (
             self._locked != locked
-            or self._big_screen != big_screen
+            or big_screen_changed
             or self._streamer_enabled != streamer_enabled
             or self._streamer_paused != streamer_paused
             or minimized_changed
@@ -256,6 +264,9 @@ class LockToggleOverlayButton(QWidget):
         self._streamer_paused = streamer_paused
         self._minimized = minimized
         self._theme = next_theme
+        if big_screen_changed:
+            self._rebuild_button_rects()
+            self._hovered_part = None
         if minimized_changed:
             self._hovered_part = None
             self._update_tooltip()
@@ -320,170 +331,150 @@ class LockToggleOverlayButton(QWidget):
         painter.restore()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        font = QFont(self._font_family, 8, QFont.Weight.Bold)
+
+        layout = self._layout
+        font = QFont(self._font_family, layout.font_pt, QFont.Weight.Bold)
         painter.setFont(font)
+        radius = layout.corner_radius
+        border_w = layout.border_width
+        inset = 2 if self._big_screen else 1
 
-        theme = self._theme
-        idle_bg = QColor(theme.surface_bg)
-        idle_bg.setAlpha(195 if theme.is_light else 155)
-        idle_border = QColor(theme.surface_border)
-        idle_fg = QColor(theme.text_primary if theme.is_light else theme.text_secondary)
-        accent_strong = QColor(theme.accent_strong)
-        accent_border = QColor(theme.accent)
-        on_accent_fg = QColor(theme.text_on_accent)
-
-        # 最小化中: 右上の「最大化」ボタンのみ表示
+        # 最小化中: 右上の「最大化」ボタンのみ表示（完全不透過・高視認性塗りつぶし）
         if self._minimized:
-            r_rect = QRectF(self._restore_rect.adjusted(1, 1, -1, -1))
+            r_rect = QRectF(self._restore_rect.adjusted(inset, inset, -inset, -inset))
             r_path = QPainterPath()
-            r_path.addRoundedRect(r_rect, 6, 6)
+            r_path.addRoundedRect(r_rect, radius, radius)
             r_hover = self._hovered_part == "restore"
-            if r_hover:
-                r_bg = accent_strong
-                r_border = QColor(theme.accent_soft)
-                r_fg = on_accent_fg
-            else:
-                r_bg = QColor(theme.surface_bg)
-                r_bg.setAlpha(215 if theme.is_light else 185)
-                r_border = accent_border
-                r_fg = QColor(theme.text_primary)
+            r_bg = QColor("#0EA5E9") if r_hover else QColor("#0284C7")
+            r_border = QColor("#E0F2FE") if r_hover else QColor("#7DD3FC")
+            r_fg = QColor("#FFFFFF")
 
             painter.fillPath(r_path, r_bg)
-            painter.setPen(QPen(r_border, 1.35))
+            painter.setPen(QPen(r_border, border_w))
             painter.drawPath(r_path)
 
-            # 左側に小さな最大化アイコン（□）をベクター描画
-            icon_size = 8.5
-            icon_x = r_rect.left() + 8.0
+            # 最大化アイコン（□）と「最大化」ラベルをまとめて中央揃え描画
+            icon_size = max(8.5, layout.height * 0.28)
+            icon_gap = max(4.0, layout.height * 0.14)
+            text_w = float(QFontMetrics(font).horizontalAdvance("最大化"))
+            group_w = icon_size + icon_gap + text_w
+            icon_x = max(r_rect.left() + 6.0, r_rect.center().x() - group_w * 0.5)
             icon_y = r_rect.center().y() - icon_size * 0.5
+            icon_pen_w = max(1.5, layout.height * 0.045)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(r_fg, 1.5))
-            painter.drawRoundedRect(QRectF(icon_x, icon_y, icon_size, icon_size), 1.5, 1.5)
+            painter.setPen(QPen(r_fg, icon_pen_w))
+            painter.drawRoundedRect(QRectF(icon_x, icon_y, icon_size, icon_size), 2.0, 2.0)
+            header_line_y = int(round(icon_y + max(2.0, icon_size * 0.24)))
             painter.drawLine(
-                QPoint(int(round(icon_x)), int(round(icon_y + 2.0))),
-                QPoint(int(round(icon_x + icon_size)), int(round(icon_y + 2.0))),
+                QPoint(int(round(icon_x)), header_line_y),
+                QPoint(int(round(icon_x + icon_size)), header_line_y),
             )
 
             painter.setPen(r_fg)
             painter.drawText(
-                QRectF(icon_x + icon_size + 4.0, r_rect.top(), r_rect.width() - icon_size - 14.0, r_rect.height()),
+                QRectF(
+                    icon_x + icon_size + icon_gap,
+                    r_rect.top(),
+                    max(10.0, r_rect.right() - (icon_x + icon_size + icon_gap) - 4.0),
+                    r_rect.height(),
+                ),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 "最大化",
             )
             painter.end()
             return
 
-        # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能）
-        b_rect = QRectF(self._big_screen_rect.adjusted(1, 1, -1, -1))
+        # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能・完全不透過塗りつぶし）
+        b_rect = QRectF(self._big_screen_rect.adjusted(inset, inset, -inset, -inset))
         b_path = QPainterPath()
-        b_path.addRoundedRect(b_rect, 6, 6)
+        b_path.addRoundedRect(b_rect, radius, radius)
         b_hover = self._hovered_part == "big_screen"
         if self._big_screen:
-            b_bg = accent_strong.lighter(112) if b_hover else accent_strong
-            b_border = QColor(theme.accent_soft)
-            b_fg = on_accent_fg
+            b_bg = QColor("#0EA5E9") if b_hover else QColor("#0284C7")
+            b_border = QColor("#E0F2FE") if b_hover else QColor("#7DD3FC")
+            b_fg = QColor("#FFFFFF")
             b_label = "↩ 通常"
         else:
-            if b_hover:
-                b_bg = accent_strong
-                b_border = accent_border
-                b_fg = on_accent_fg
-            else:
-                b_bg = idle_bg
-                b_border = idle_border
-                b_fg = idle_fg
+            b_bg = QColor("#3B82F6") if b_hover else QColor("#2563EB")
+            b_border = QColor("#DBEAFE") if b_hover else QColor("#93C5FD")
+            b_fg = QColor("#FFFFFF")
             b_label = "🖥 大画面"
 
         painter.fillPath(b_path, b_bg)
-        painter.setPen(QPen(b_border, 1.3))
+        painter.setPen(QPen(b_border, border_w))
         painter.drawPath(b_path)
         painter.setPen(b_fg)
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, b_label)
 
-        # 2. 中央左: 配信者モードボタン（ロック中でも常時クリック可能）
-        s_rect = QRectF(self._streamer_rect.adjusted(1, 1, -1, -1))
+        # 2. 中央左: 配信者モードボタン（ロック中でも常時クリック可能・完全不透過塗りつぶし）
+        s_rect = QRectF(self._streamer_rect.adjusted(inset, inset, -inset, -inset))
         s_path = QPainterPath()
-        s_path.addRoundedRect(s_rect, 6, 6)
+        s_path.addRoundedRect(s_rect, radius, radius)
         s_hover = self._hovered_part == "streamer"
         if self._streamer_enabled:
             if self._streamer_paused:
-                s_bg = QColor(180, 83, 9, 240 if s_hover else 210)
-                s_border = QColor("#FCD34D")
+                s_bg = QColor("#F59E0B") if s_hover else QColor("#D97706")
+                s_border = QColor("#FEF3C7") if s_hover else QColor("#FDE68A")
                 s_fg = QColor("#FFFFFF")
                 s_label = "⏸ 待機中"
             else:
-                s_bg = QColor(5, 150, 105, 240 if s_hover else 210)
-                s_border = QColor("#6EE7B7")
+                s_bg = QColor("#10B981") if s_hover else QColor("#059669")
+                s_border = QColor("#D1FAE5") if s_hover else QColor("#6EE7B7")
                 s_fg = QColor("#FFFFFF")
                 s_label = "● 配信ON"
         else:
-            if s_hover:
-                s_bg = accent_strong
-                s_border = accent_border
-                s_fg = on_accent_fg
-            else:
-                s_bg = idle_bg
-                s_border = idle_border
-                s_fg = idle_fg
+            s_bg = QColor("#6366F1") if s_hover else QColor("#4F46E5")
+            s_border = QColor("#E0E7FF") if s_hover else QColor("#A5B4FC")
+            s_fg = QColor("#FFFFFF")
             s_label = "🎥 配信"
 
         painter.fillPath(s_path, s_bg)
-        painter.setPen(QPen(s_border, 1.3))
+        painter.setPen(QPen(s_border, border_w))
         painter.drawPath(s_path)
         painter.setPen(s_fg)
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
-        # 3. 中央右: ロック / 解除切替ボタン
-        l_rect = QRectF(self._lock_rect.adjusted(1, 1, -1, -1))
+        # 3. 中央右: ロック / 解除切替ボタン（最も目立つオレンジ／完了グリーン塗りつぶし）
+        l_rect = QRectF(self._lock_rect.adjusted(inset, inset, -inset, -inset))
         l_path = QPainterPath()
-        l_path.addRoundedRect(l_rect, 6, 6)
+        l_path.addRoundedRect(l_rect, radius, radius)
         l_hover = self._hovered_part == "lock"
 
         if self._locked:
-            if l_hover:
-                bg = accent_strong
-                border = accent_border
-                text_color = on_accent_fg
-                label = "🔓 解除"
-            else:
-                bg = idle_bg
-                border = idle_border
-                text_color = idle_fg
-                label = "🔒 ロック"
+            bg = QColor("#F97316") if l_hover else QColor("#EA580C")
+            border = QColor("#FFEDD5") if l_hover else QColor("#FDBA74")
+            text_color = QColor("#FFFFFF")
+            label = "🔓 解除" if l_hover else "🔒 ロック"
         else:
-            bg = accent_strong.lighter(112) if l_hover else accent_strong
-            border = QColor(theme.accent_soft)
-            text_color = on_accent_fg
+            bg = QColor("#22C55E") if l_hover else QColor("#16A34A")
+            border = QColor("#DCFCE7") if l_hover else QColor("#86EFAC")
+            text_color = QColor("#FFFFFF")
             label = "🔒 完了"
 
         painter.fillPath(l_path, bg)
-        painter.setPen(QPen(border, 1.3))
+        painter.setPen(QPen(border, border_w))
         painter.drawPath(l_path)
         painter.setPen(text_color)
         painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, label)
 
-        # 4. 一番右上: 最小化ボタン（ツール全体を隠して最大化ボタンだけ残す）
-        m_rect = QRectF(self._minimize_rect.adjusted(1, 1, -1, -1))
+        # 4. 一番右上: 最小化ボタン（ツール全体を隠して最大化ボタンだけ残す・完全不透過塗りつぶし）
+        m_rect = QRectF(self._minimize_rect.adjusted(inset, inset, -inset, -inset))
         m_path = QPainterPath()
-        m_path.addRoundedRect(m_rect, 6, 6)
+        m_path.addRoundedRect(m_rect, radius, radius)
         m_hover = self._hovered_part == "minimize"
-        if m_hover:
-            m_bg = accent_strong
-            m_border = accent_border
-            m_fg = on_accent_fg
-        else:
-            m_bg = idle_bg
-            m_border = idle_border
-            m_fg = idle_fg
+        m_bg = QColor("#475569") if m_hover else QColor("#334155")
+        m_border = QColor("#F1F5F9") if m_hover else QColor("#CBD5E1")
+        m_fg = QColor("#FFFFFF")
 
         painter.fillPath(m_path, m_bg)
-        painter.setPen(QPen(m_border, 1.3))
+        painter.setPen(QPen(m_border, border_w))
         painter.drawPath(m_path)
 
-        bar_w = 10.0
+        bar_w = max(10.0, layout.minimize_w * 0.34)
         bar_x = m_rect.center().x() - bar_w * 0.5
-        bar_y = m_rect.center().y() + 2.5
-        painter.setPen(QPen(m_fg, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        bar_y = m_rect.center().y() + max(2.5, layout.height * 0.08)
+        bar_pen_w = max(2.0, layout.height * 0.065)
+        painter.setPen(QPen(m_fg, bar_pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawLine(
             QPoint(int(round(bar_x)), int(round(bar_y))),
             QPoint(int(round(bar_x + bar_w)), int(round(bar_y))),
@@ -1038,14 +1029,15 @@ class KeyOverlayWindow(QWidget):
 
     def _sync_lock_button(self, *, show: bool = False) -> None:
         self._sync_floating_controls_state()
+        bar_layout = compute_floating_bar_layout(big_screen=self.config.big_screen_mode)
         btn_x, btn_y, btn_w, btn_h = compute_floating_bar_geometry(
             self.x(),
             self.y(),
             self.width(),
             minimized=self._minimized,
-            full_width=_FLOATING_BAR_WIDTH,
-            minimized_width=_RESTORE_BTN_WIDTH,
-            height=_LOCK_BTN_HEIGHT,
+            full_width=bar_layout.full_width,
+            minimized_width=bar_layout.restore_w,
+            height=bar_layout.height,
             margin=8,
         )
         self._lock_button.set_bar_geometry(btn_x, btn_y, btn_w, btn_h)
@@ -2338,12 +2330,13 @@ class KeyOverlayWindow(QWidget):
         is_big_horizontal = (
             self.config.big_screen_mode and self.config.big_screen_log_layout == "horizontal"
         )
-        btn_reserve = _FLOATING_BAR_WIDTH + _LOCK_BTN_GAP
+        bar_layout = compute_floating_bar_layout(big_screen=self.config.big_screen_mode)
+        btn_reserve = bar_layout.full_width + _LOCK_BTN_GAP
         floating_bar_rect = QRect(
-            full_rect.width() - _FLOATING_BAR_WIDTH - 8,
+            full_rect.width() - bar_layout.full_width - 8,
             8,
-            _FLOATING_BAR_WIDTH,
-            _LOCK_BTN_HEIGHT,
+            bar_layout.full_width,
+            bar_layout.height,
         )
 
         panel_rects: dict[str, tuple[int, int, int, int]] = {}
@@ -2367,7 +2360,7 @@ class KeyOverlayWindow(QWidget):
             self._big_panel_rects = {}
 
         if is_big_horizontal:
-            # --- 大画面モード・横読みログ: 編集中のみ右上にコンパクト編集パネルを表示 ---
+            # --- 大画面モード・横読みログ: 編集中のみ右上の大型ボタンバー直下に編集パネルを表示 ---
             if not self._click_through:
                 ex, ey, ew, eh = compute_big_screen_edit_panel_rect(
                     full_rect.width(),
@@ -2376,22 +2369,24 @@ class KeyOverlayWindow(QWidget):
                 )
                 edit_rect = QRect(ex, ey, ew, eh)
                 edit_local = QRect(0, 0, edit_rect.width(), edit_rect.height())
+                card_top = max(0, floating_bar_rect.bottom() - edit_rect.top() + 7)
+                card_rect = QRect(0, card_top, edit_local.width(), max(120, edit_local.height() - card_top))
 
                 painter.save()
                 painter.translate(edit_rect.topLeft())
                 r, g, b = theme.panel_bg_rgb
                 bg_alpha = max(self.config.panel_background_alpha, 165 if theme.is_light else 155)
                 panel_path = QPainterPath()
-                panel_path.addRoundedRect(QRectF(edit_local.adjusted(2, 2, -2, -2)), 10, 10)
+                panel_path.addRoundedRect(QRectF(card_rect.adjusted(2, 2, -2, -2)), 10, 10)
                 painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
                 pen = QPen(QColor(theme.accent), 2.0, Qt.PenStyle.DashLine)
                 painter.setPen(pen)
-                painter.drawRoundedRect(edit_local.adjusted(2, 2, -2, -2), 10, 10)
+                painter.drawRoundedRect(card_rect.adjusted(2, 2, -2, -2), 10, 10)
 
-                top_y = 8
-                banner_w = max(80, edit_local.width() - 16 - btn_reserve)
-                banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
+                top_y = card_top + 6
+                banner_w = max(80, edit_local.width() - 16)
+                banner_rect = QRectF(8, top_y, banner_w, _BANNER_HEIGHT)
                 banner_path = QPainterPath()
                 banner_path.addRoundedRect(banner_rect, 6, 6)
                 banner_bg = QColor(theme.accent_strong)
@@ -2401,7 +2396,7 @@ class KeyOverlayWindow(QWidget):
                 painter.setPen(QColor(theme.text_on_accent))
                 banner_text = f"大画面調整中 v{__version__}" if banner_w >= 145 else f"v{__version__}"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
-                top_y += _LOCK_BTN_HEIGHT + 6
+                top_y += _BANNER_HEIGHT + 6
 
                 top_y = self._paint_edit_toolbar(painter, top_y, edit_local.width())
                 top_y = self._paint_preset_toolbar(painter, top_y, edit_local.width())
@@ -2438,7 +2433,7 @@ class KeyOverlayWindow(QWidget):
 
             local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
             overlaps_floating = (not self.config.big_screen_mode) or log_rect.intersects(floating_bar_rect)
-            effective_btn_reserve = btn_reserve if overlaps_floating else 0
+            effective_btn_reserve = btn_reserve if (not self.config.big_screen_mode) else 0
 
             # --- 縦ログパネル（通常モード時はウィンドウ全体）を描画 ---
             painter.save()
@@ -2455,7 +2450,12 @@ class KeyOverlayWindow(QWidget):
                 painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
             # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
-            top_y = 8
+            # 大画面モードで縦ログを右上ボタンバーと重なる位置へ寄せた場合は、ボタンバー下端の直下から描画する
+            top_y = (
+                max(8, floating_bar_rect.bottom() - log_rect.top() + 8)
+                if (self.config.big_screen_mode and overlaps_floating)
+                else 8
+            )
             if not self._click_through:
                 is_drag_vert = (
                     self._dragging_panel_id == "vertical_log"
@@ -2467,7 +2467,7 @@ class KeyOverlayWindow(QWidget):
                 painter.drawRoundedRect(local_rect.adjusted(2, 2, -2, -2), 10, 10)
 
                 banner_w = max(80, local_rect.width() - 16 - effective_btn_reserve)
-                banner_rect = QRectF(8, top_y, banner_w, _LOCK_BTN_HEIGHT)
+                banner_rect = QRectF(8, top_y, banner_w, _BANNER_HEIGHT)
                 banner_path = QPainterPath()
                 banner_path.addRoundedRect(banner_rect, 6, 6)
                 banner_bg = QColor(theme.accent_strong)
@@ -2483,7 +2483,7 @@ class KeyOverlayWindow(QWidget):
                 else:
                     banner_text = f"調整中 v{__version__}: ドラッグ/リサイズ" if banner_w >= 175 else f"v{__version__}"
                 painter.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, banner_text)
-                top_y += _LOCK_BTN_HEIGHT + 6
+                top_y += _BANNER_HEIGHT + 6
 
                 # フォントサイズ変更＆終了ツールバー（配置調整中のみ表示）
                 top_y = self._paint_edit_toolbar(painter, top_y, local_rect.width())
@@ -2529,7 +2529,7 @@ class KeyOverlayWindow(QWidget):
             else:
                 self._clear_edit_toolbar_rects()
 
-            # 現在押下中バー（ロック中でフローティングボタンと重なる位置なら右余白を確保）
+            # 現在押下中バー（通常モードロック中でフローティングボタンと重なる位置なら右余白を確保）
             if self.config.show_current_pressed_bar:
                 reserve_right = effective_btn_reserve if self._click_through else 0
                 top_y = self._paint_current_pressed_bar(
@@ -2539,9 +2539,9 @@ class KeyOverlayWindow(QWidget):
                     reserve_right=reserve_right,
                     now=now,
                 )
-            elif self._click_through and overlaps_floating:
-                # NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
-                top_y += _LOCK_BTN_HEIGHT + 6
+            elif self._click_through and (not self.config.big_screen_mode) and overlaps_floating:
+                # 通常モードで NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
+                top_y += _BANNER_HEIGHT + 6
 
             # 格ゲー風キー履歴リスト描画（下部プレイ時間フッター分の余白を確保）
             entries = self.engine.entries
@@ -3911,7 +3911,7 @@ class KeyOverlayWindow(QWidget):
         now: float = 0.0,
     ) -> int:
         theme = self._theme
-        bar_h = _LOCK_BTN_HEIGHT
+        bar_h = _NOW_BAR_HEIGHT
         pressed = self.engine.get_pressed_badges()
 
         bar_w = max(84, width - 16 - reserve_right)
