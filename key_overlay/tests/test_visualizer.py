@@ -140,13 +140,33 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertEqual(st.axis_value("GP_AXIS_LX"), 0.0)
 
     def test_big_screen_log_rect_fixed_right_and_lower_left_dock(self) -> None:
-        # 1920x1080: 右端に固定幅 420px
+        # 1920x1080: 右側赤枠サイズ感（x≈78.2%, y≈9.1%, w≈19.25%, h≈69.6%, 右余白≈2.5%, 下余白≈21.3%）
         lx, ly, lw, lh = compute_big_screen_log_rect(1920, 1080, 420)
-        self.assertEqual((lx, ly, lw, lh), (1500, 0, 420, 1080))
+        self.assertEqual((lx, ly, lw, lh), (1502, 98, 370, 752))
+        self.assertGreater(ly, 40)  # 右上フローティングバー下に余白
+        self.assertLess(ly + lh, int(1080 * 0.82))  # 下部チャット入力欄の上に余白
 
-        # 2560x1440: 右端に固定幅 420px
+        # 2560x1440: 同じ画面比率でスケーリングされること
         lx2, ly2, lw2, lh2 = compute_big_screen_log_rect(2560, 1440, 420)
-        self.assertEqual((lx2, ly2, lw2, lh2), (2140, 0, 420, 1440))
+        self.assertAlmostEqual(lx2 / 2560, 0.7825, delta=0.01)
+        self.assertAlmostEqual(ly2 / 1440, 0.091, delta=0.01)
+        self.assertAlmostEqual(lw2 / 2560, 0.1925, delta=0.01)
+        self.assertAlmostEqual(lh2 / 1440, 0.696, delta=0.01)
+
+        # 全画面モードで vertical_log を任意の位置（上下左右）とサイズへ自由に変更できること
+        moved = resolve_big_screen_panel_rects(
+            1920,
+            1080,
+            preferred_log_width=420,
+            log_layout="vertical",
+            show_keyboard=True,
+            show_mouse=True,
+            show_gamepad=False,
+            edit_mode=True,
+            custom_positions={"vertical_log": [0.15, 0.20]},
+            custom_sizes={"vertical_log": [0.25, 0.45]},
+        )
+        self.assertEqual(moved["vertical_log"], (288, 216, 480, 486))
 
         # 各種モニター解像度で左下の HP/PP バー直上に左寄せ配置され、重なりやはみ出しがないこと
         for screen_w, screen_h in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):

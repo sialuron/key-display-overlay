@@ -308,13 +308,28 @@ def compute_big_screen_log_rect(
     screen_h: int,
     preferred_log_width: int,
 ) -> tuple[int, int, int, int]:
-    """大画面モード時に右側固定で表示するログパネルの矩形 `(x, y, w, h)` を計算する。"""
+    """大画面モード時に右側へ表示する縦ログパネルの既定矩形 `(x, y, w, h)` を計算する。
+
+    右上フローティングバー・右下チャット入力欄に被らない右側エリア
+    （x≈78.2%, y≈9.1%, w≈19.25%, h≈69.6% / 右余白≈2.5%, 下余白≈21.3%）に初期配置し、
+    大画面編集中は 4 辺リサイズおよび全画面内の自由なドラッグ移動ができる。
+    """
+    _ = preferred_log_width  # 既定サイズはモニター解像度比（赤枠サイズ感）を基準とし、調整はカスタムサイズで保持
     safe_w = max(320, int(screen_w))
     safe_h = max(240, int(screen_h))
-    # 画面幅が狭い場合のみ最低限の左側余白を確保しつつ、通常モニターでは固定幅を維持
-    max_log_w = max(260, safe_w - 320) if safe_w >= 620 else max(240, safe_w // 2)
-    log_w = min(max(260, int(preferred_log_width)), max_log_w)
-    return (safe_w - log_w, 0, log_w, safe_h)
+
+    right_margin = max(8, int(round(safe_w * 0.025)))
+    max_log_w = max(260, safe_w - 320 - right_margin) if safe_w >= 620 else max(240, safe_w // 2)
+    log_w = min(max(260, int(round(safe_w * 0.1925))), max_log_w)
+    x = max(8, safe_w - right_margin - log_w)
+
+    y = max(44, int(round(safe_h * 0.091)))
+    max_log_h = max(220, safe_h - y - 8)
+    log_h = min(max(220, int(round(safe_h * 0.696))), max_log_h)
+    if y + log_h > safe_h - 8:
+        y = max(8, safe_h - 8 - log_h)
+
+    return (x, y, log_w, log_h)
 
 
 _BIG_SCREEN_BOTTOM_BASELINE_RATIO = 0.8835
@@ -352,9 +367,12 @@ def compute_big_screen_edit_panel_rect(
     preferred_log_width: int,
 ) -> tuple[int, int, int, int]:
     """大画面・横読みログ編集中のみ右上に表示するコンパクト編集パネルの矩形を返す。"""
-    lx, _ly, lw, _lh = compute_big_screen_log_rect(screen_w, screen_h, preferred_log_width)
-    panel_h = min(max(180, int(screen_h)), 220)
-    return (lx, 0, lw, panel_h)
+    safe_w = max(320, int(screen_w))
+    safe_h = max(240, int(screen_h))
+    max_w = max(260, safe_w - 320) if safe_w >= 620 else max(240, safe_w // 2)
+    panel_w = min(max(300, int(preferred_log_width)), max_w)
+    panel_h = min(max(180, safe_h), 220)
+    return (safe_w - panel_w, 0, panel_w, panel_h)
 
 
 def compute_visualizer_dock_rects(
