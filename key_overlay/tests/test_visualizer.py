@@ -739,18 +739,20 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             min_btn_left = nx + nw - 30
             self.assertGreaterEqual(min_btn_left, mx)
 
-    def test_floating_bar_layout_big_screen_is_2_5x_and_preserves_anchor(self) -> None:
+    def test_floating_bar_layout_big_screen_size_quit_button_and_anchor(self) -> None:
         compact = compute_floating_bar_layout(big_screen=False)
         big = compute_floating_bar_layout(big_screen=True)
 
-        # 大画面モードでは通常モードの約 2.5 倍のボタンサイズ＆大型フォントになること
+        # 大画面モードでは見やすく控えめな中型サイズ（高さ 38px・10pt 太字）＋終了ボタン付きであること
         self.assertEqual(compact.height, 28)
-        self.assertEqual(big.height, 70)
-        self.assertAlmostEqual(big.height / compact.height, 2.5, delta=0.05)
-        self.assertAlmostEqual(big.full_width / compact.full_width, 2.5, delta=0.1)
-        self.assertGreaterEqual(big.font_pt, compact.font_pt * 2)
+        self.assertEqual(big.height, 38)
+        self.assertGreater(big.height, compact.height)
+        self.assertLessEqual(big.height, 44)
+        self.assertGreater(big.font_pt, compact.font_pt)
+        self.assertGreater(compact.quit_w, 0)
+        self.assertGreater(big.quit_w, compact.quit_w)
 
-        # 1920x1080 大画面で既定の右側縦ログ上端（y≈98px）と大型ボタンバー（y=8..78）が重ならないこと
+        # 1920x1080 大画面で既定の右側縦ログ上端（y≈98px）と右上ボタンバー（y=8..46）が重ならないこと
         _vx, vy, _vw, _vh = compute_big_screen_log_rect(1920, 1080, 420)
         nx, ny, nw, nh = compute_floating_bar_geometry(
             0,
@@ -764,24 +766,36 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         )
         self.assertLess(ny + nh, vy)
 
-        # 大画面モードの最小化前後も右上アンカーが一致し、最小化ボタン位置が最大化ボタン内に収まること
-        mx, my, mw, mh = compute_floating_bar_geometry(
-            0,
-            0,
-            1920,
-            minimized=True,
-            full_width=big.full_width,
-            minimized_width=big.restore_w,
-            height=big.height,
-            margin=8,
-        )
-        self.assertEqual((nw, nh), (big.full_width, big.height))
-        self.assertEqual((mw, mh), (big.restore_w, big.height))
-        self.assertEqual(nx + nw, mx + mw)
-        self.assertEqual(ny, my)
-        self.assertGreaterEqual(nx + nw - big.minimize_w, mx)
+        # 最小化前後も右上アンカーが一致し、最小化ボタン（終了ボタンの左隣）が最大化ボタン領域内に収まること
+        for layout in (compact, big):
+            fx, fy, fw, fh = compute_floating_bar_geometry(
+                0,
+                0,
+                1920,
+                minimized=False,
+                full_width=layout.full_width,
+                minimized_width=layout.restore_w,
+                height=layout.height,
+                margin=8,
+            )
+            mx, my, mw, mh = compute_floating_bar_geometry(
+                0,
+                0,
+                1920,
+                minimized=True,
+                full_width=layout.full_width,
+                minimized_width=layout.restore_w,
+                height=layout.height,
+                margin=8,
+            )
+            self.assertEqual((fw, fh), (layout.full_width, layout.height))
+            self.assertEqual((mw, mh), (layout.restore_w, layout.height))
+            self.assertEqual(fx + fw, mx + mw)
+            self.assertEqual(fy, my)
+            min_btn_left = fx + fw - (layout.quit_w + layout.inner_gap + layout.minimize_w)
+            self.assertGreaterEqual(min_btn_left, mx)
 
-    def test_lock_toggle_overlay_button_renders_opaque_and_large_in_big_screen(self) -> None:
+    def test_lock_toggle_overlay_button_renders_opaque_theme_lock_and_quit_buttons(self) -> None:
         try:
             from PySide6.QtCore import Qt
             from PySide6.QtGui import QFont, QFontMetrics, QImage
@@ -798,15 +812,16 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         noop = lambda *args, **kwargs: None  # noqa: E731
         btn = LockToggleOverlayButton(
             font_family="Meiryo UI",
-            theme=get_theme("black"),
+            theme=get_theme("blue"),
             on_toggle=noop,
             on_big_screen_mode=noop,
             on_streamer_mode=noop,
             on_toggle_minimize=noop,
+            on_quit=noop,
             on_context_menu=noop,
         )
 
-        # 1. 大画面モード・ロック中（588×70）: 4ボタンすべてが透過なし(alpha=255)で塗りつぶされ、文字が収まること
+        # 1. 大画面モード・ロック中（5ボタン）: 全ボタンが完全不透過 (alpha=255) で描画されること
         big = compute_floating_bar_layout(big_screen=True)
         btn.set_state(
             locked=True,
@@ -814,41 +829,72 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             streamer_enabled=False,
             streamer_paused=False,
             minimized=False,
+            theme=get_theme("blue"),
         )
         btn.set_bar_geometry(0, 0, big.full_width, big.height)
-        img = QImage(big.full_width, big.height, QImage.Format.Format_ARGB32_Premultiplied)
-        img.fill(Qt.GlobalColor.transparent)
-        btn.render(img)
+        img_blue = QImage(big.full_width, big.height, QImage.Format.Format_ARGB32_Premultiplied)
+        img_blue.fill(Qt.GlobalColor.transparent)
+        btn.render(img_blue)
 
-        for rect in (btn._big_screen_rect, btn._streamer_rect, btn._lock_rect, btn._minimize_rect):
-            # 各ボタン内側の隅付近（文字を避けた塗りつぶし領域）が完全不透過 (alpha == 255) であること
-            px = img.pixelColor(rect.left() + 10, rect.top() + 10)
+        for rect in (
+            btn._big_screen_rect,
+            btn._streamer_rect,
+            btn._lock_rect,
+            btn._minimize_rect,
+            btn._quit_rect,
+        ):
+            px = img_blue.pixelColor(rect.left() + 6, rect.top() + 6)
             self.assertEqual(px.alpha(), 255)
 
-        # ロックボタンがオレンジ系（R が高く B が低い）で目立つ塗りつぶしになっていること
-        lock_px = img.pixelColor(btn._lock_rect.left() + 12, btn._lock_rect.top() + 12)
+        # ロックボタンはオレンジ系・終了ボタンは赤系を維持していること
+        lock_px = img_blue.pixelColor(btn._lock_rect.left() + 8, btn._lock_rect.top() + 8)
         self.assertGreater(lock_px.red(), 200)
         self.assertLess(lock_px.blue(), 60)
 
-        # フォント描画幅が各ボタン幅からはみ出さないこと
-        fm = QFontMetrics(QFont("Meiryo UI", big.font_pt, QFont.Weight.Bold))
-        self.assertLess(fm.horizontalAdvance("↩ 通常"), btn._big_screen_rect.width() - 8)
-        self.assertLess(fm.horizontalAdvance("● 配信ON"), btn._streamer_rect.width() - 8)
-        self.assertLess(fm.horizontalAdvance("🔒 ロック"), btn._lock_rect.width() - 8)
+        quit_px = img_blue.pixelColor(btn._quit_rect.left() + 8, btn._quit_rect.top() + 8)
+        self.assertGreater(quit_px.red(), 130)
+        self.assertLess(quit_px.green(), 50)
+        self.assertLess(quit_px.blue(), 50)
 
-        # 2. 大画面モード・最小化中（170×70）: 最大化ボタンも完全不透過であること
+        # テーマ切替（blue -> pink）で通常/大画面ボタン等の色がテーマに追従すること
+        blue_big_px = img_blue.pixelColor(btn._big_screen_rect.left() + 8, btn._big_screen_rect.top() + 8)
+        btn.set_state(
+            locked=True,
+            big_screen=True,
+            streamer_enabled=False,
+            streamer_paused=False,
+            minimized=False,
+            theme=get_theme("pink"),
+        )
+        img_pink = QImage(big.full_width, big.height, QImage.Format.Format_ARGB32_Premultiplied)
+        img_pink.fill(Qt.GlobalColor.transparent)
+        btn.render(img_pink)
+        pink_big_px = img_pink.pixelColor(btn._big_screen_rect.left() + 8, btn._big_screen_rect.top() + 8)
+        self.assertEqual(pink_big_px.alpha(), 255)
+        self.assertNotEqual(blue_big_px.rgb(), pink_big_px.rgb())
+
+        # 各ラベルがボタン幅からはみ出さないこと
+        fm = QFontMetrics(QFont("Meiryo UI", big.font_pt, QFont.Weight.Bold))
+        self.assertLess(fm.horizontalAdvance("↩ 通常"), btn._big_screen_rect.width() - 4)
+        self.assertLess(fm.horizontalAdvance("🎯 アプリ限定"), btn._streamer_rect.width() - 4)
+        self.assertLess(fm.horizontalAdvance("● 限定ON"), btn._streamer_rect.width() - 4)
+        self.assertLess(fm.horizontalAdvance("🔒 ロック"), btn._lock_rect.width() - 4)
+        self.assertLess(fm.horizontalAdvance("✕ 終了"), btn._quit_rect.width() - 4)
+
+        # 2. 最小化中: 最大化ボタンもテーマカラー完全不透過であること
         btn.set_state(
             locked=True,
             big_screen=True,
             streamer_enabled=False,
             streamer_paused=False,
             minimized=True,
+            theme=get_theme("pink"),
         )
         btn.set_bar_geometry(0, 0, big.restore_w, big.height)
         img_min = QImage(big.restore_w, big.height, QImage.Format.Format_ARGB32_Premultiplied)
         img_min.fill(Qt.GlobalColor.transparent)
         btn.render(img_min)
-        restore_px = img_min.pixelColor(10, 10)
+        restore_px = img_min.pixelColor(8, 8)
         self.assertEqual(restore_px.alpha(), 255)
 
 

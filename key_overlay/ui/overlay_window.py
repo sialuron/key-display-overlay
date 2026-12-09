@@ -141,12 +141,12 @@ def _create_theme_swatch_icon(swatch_hex: str) -> QIcon:
 
 
 class LockToggleOverlayButton(QWidget):
-    """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋配信＋ロック＋最小化/最大化）。
+    """ロック中でも常時クリック可能な独立フローティング操作バー（大画面＋アプリ限定＋ロック＋最小化＋終了 / 最大化）。
 
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
-    大画面モードでは初めて見るユーザーでも迷わず気付けるよう約 2.5 倍の大型ボタンで描画し、
-    すべてのボタンを透過なしの塗りつぶしカラーで視認性を確保する。
+    すべてのボタンを透過なしの塗りつぶしカラーで描画し、通常／アプリ限定／最小化はテーマカラー、
+    ロック／解除はオレンジ＆グリーン、終了は赤色で直感的に識別できるようにする。
     最小化時はツール本体を隠し、右上の「最大化」ボタンだけを残してワンタッチで復元できる。
     """
 
@@ -159,6 +159,7 @@ class LockToggleOverlayButton(QWidget):
         on_big_screen_mode: Callable[[], None],
         on_streamer_mode: Callable[[], None],
         on_toggle_minimize: Callable[[], None],
+        on_quit: Callable[[], None],
         on_context_menu: Callable[[QPoint], None],
     ) -> None:
         super().__init__()
@@ -168,6 +169,7 @@ class LockToggleOverlayButton(QWidget):
         self._on_big_screen_mode = on_big_screen_mode
         self._on_streamer_mode = on_streamer_mode
         self._on_toggle_minimize = on_toggle_minimize
+        self._on_quit = on_quit
         self._on_context_menu = on_context_menu
         self._locked = True
         self._big_screen = False
@@ -181,6 +183,7 @@ class LockToggleOverlayButton(QWidget):
         self._streamer_rect = QRect()
         self._lock_rect = QRect()
         self._minimize_rect = QRect()
+        self._quit_rect = QRect()
         self._restore_rect = QRect()
         self._rebuild_button_rects()
 
@@ -211,6 +214,8 @@ class LockToggleOverlayButton(QWidget):
         self._lock_rect = QRect(lock_x, 0, layout.lock_w, h)
         minimize_x = lock_x + layout.lock_w + gap
         self._minimize_rect = QRect(minimize_x, 0, layout.minimize_w, h)
+        quit_x = minimize_x + layout.minimize_w + gap
+        self._quit_rect = QRect(quit_x, 0, layout.quit_w, h)
         self._restore_rect = QRect(0, 0, layout.restore_w, h)
 
     def _update_tooltip(self) -> None:
@@ -219,9 +224,10 @@ class LockToggleOverlayButton(QWidget):
         else:
             self.setToolTip(
                 "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
-                "配信ボタン: 配信者モード設定（対象アプリ限定記録）\n"
+                "アプリ限定ボタン: 指定したアプリ（.exe）操作中だけ記録する設定\n"
                 "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）\n"
-                "縮小化ボタン（—）: すべての項目を閉じて最小化（再クリックで最大化）"
+                "縮小化ボタン（—）: すべての項目を閉じて最小化（再クリックで最大化）\n"
+                "終了ボタン: 現在の設定を保存してアプリを終了"
             )
 
     def set_bar_geometry(self, x: int, y: int, width: int, height: int) -> None:
@@ -296,6 +302,8 @@ class LockToggleOverlayButton(QWidget):
             part = "lock"
         elif self._minimize_rect.contains(pos):
             part = "minimize"
+        elif self._quit_rect.contains(pos):
+            part = "quit"
         if part != self._hovered_part:
             self._hovered_part = part
             self.update()
@@ -320,6 +328,8 @@ class LockToggleOverlayButton(QWidget):
                 self._on_toggle()
             elif self._minimize_rect.contains(pos):
                 self._on_toggle_minimize()
+            elif self._quit_rect.contains(pos):
+                self._on_quit()
         elif event.button() == Qt.MouseButton.RightButton:
             self._on_context_menu(event.globalPosition().toPoint())
 
@@ -337,17 +347,38 @@ class LockToggleOverlayButton(QWidget):
         painter.setFont(font)
         radius = layout.corner_radius
         border_w = layout.border_width
-        inset = 2 if self._big_screen else 1
+        inset = 1
 
-        # 最小化中: 右上の「最大化」ボタンのみ表示（完全不透過・高視認性塗りつぶし）
+        def _opaque(color_val: str | QColor) -> QColor:
+            c = QColor(color_val)
+            c.setAlpha(255)
+            return c
+
+        theme = self._theme
+        theme_idle_bg = _opaque(theme.surface_bg)
+        theme_idle_border = _opaque(theme.accent)
+        theme_idle_fg = _opaque(theme.text_primary)
+        theme_active_bg = _opaque(theme.accent_strong)
+        theme_active_hover_bg = _opaque(
+            theme_active_bg.darker(110) if theme.is_light else theme_active_bg.lighter(115)
+        )
+        theme_active_border = _opaque(theme.accent_soft)
+        theme_active_fg = _opaque(theme.text_on_accent)
+
+        # 最小化中: 右上の「最大化」ボタンのみ表示（テーマカラー完全不透過塗りつぶし）
         if self._minimized:
             r_rect = QRectF(self._restore_rect.adjusted(inset, inset, -inset, -inset))
             r_path = QPainterPath()
             r_path.addRoundedRect(r_rect, radius, radius)
             r_hover = self._hovered_part == "restore"
-            r_bg = QColor("#0EA5E9") if r_hover else QColor("#0284C7")
-            r_border = QColor("#E0F2FE") if r_hover else QColor("#7DD3FC")
-            r_fg = QColor("#FFFFFF")
+            if r_hover:
+                r_bg = theme_active_hover_bg
+                r_border = theme_active_border
+                r_fg = theme_active_fg
+            else:
+                r_bg = theme_idle_bg
+                r_border = theme_idle_border
+                r_fg = theme_idle_fg
 
             painter.fillPath(r_path, r_bg)
             painter.setPen(QPen(r_border, border_w))
@@ -360,10 +391,10 @@ class LockToggleOverlayButton(QWidget):
             group_w = icon_size + icon_gap + text_w
             icon_x = max(r_rect.left() + 6.0, r_rect.center().x() - group_w * 0.5)
             icon_y = r_rect.center().y() - icon_size * 0.5
-            icon_pen_w = max(1.5, layout.height * 0.045)
+            icon_pen_w = max(1.5, layout.height * 0.048)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(r_fg, icon_pen_w))
-            painter.drawRoundedRect(QRectF(icon_x, icon_y, icon_size, icon_size), 2.0, 2.0)
+            painter.drawRoundedRect(QRectF(icon_x, icon_y, icon_size, icon_size), 1.8, 1.8)
             header_line_y = int(round(icon_y + max(2.0, icon_size * 0.24)))
             painter.drawLine(
                 QPoint(int(round(icon_x)), header_line_y),
@@ -384,20 +415,25 @@ class LockToggleOverlayButton(QWidget):
             painter.end()
             return
 
-        # 1. 左端: 大画面モード切替ボタン（ロック中でも常時クリック可能・完全不透過塗りつぶし）
+        # 1. 左端: 大画面モード切替ボタン（テーマカラー完全不透過塗りつぶし）
         b_rect = QRectF(self._big_screen_rect.adjusted(inset, inset, -inset, -inset))
         b_path = QPainterPath()
         b_path.addRoundedRect(b_rect, radius, radius)
         b_hover = self._hovered_part == "big_screen"
         if self._big_screen:
-            b_bg = QColor("#0EA5E9") if b_hover else QColor("#0284C7")
-            b_border = QColor("#E0F2FE") if b_hover else QColor("#7DD3FC")
-            b_fg = QColor("#FFFFFF")
+            b_bg = theme_active_hover_bg if b_hover else theme_active_bg
+            b_border = theme_active_border
+            b_fg = theme_active_fg
             b_label = "↩ 通常"
         else:
-            b_bg = QColor("#3B82F6") if b_hover else QColor("#2563EB")
-            b_border = QColor("#DBEAFE") if b_hover else QColor("#93C5FD")
-            b_fg = QColor("#FFFFFF")
+            if b_hover:
+                b_bg = theme_active_bg
+                b_border = theme_active_border
+                b_fg = theme_active_fg
+            else:
+                b_bg = theme_idle_bg
+                b_border = theme_idle_border
+                b_fg = theme_idle_fg
             b_label = "🖥 大画面"
 
         painter.fillPath(b_path, b_bg)
@@ -406,7 +442,7 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(b_fg)
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, b_label)
 
-        # 2. 中央左: 配信者モードボタン（ロック中でも常時クリック可能・完全不透過塗りつぶし）
+        # 2. 中央左: アプリ限定表示ボタン（OFF時はテーマカラー・ON時は緑／待機時はアンバー、すべて完全不透過）
         s_rect = QRectF(self._streamer_rect.adjusted(inset, inset, -inset, -inset))
         s_path = QPainterPath()
         s_path.addRoundedRect(s_rect, radius, radius)
@@ -421,12 +457,17 @@ class LockToggleOverlayButton(QWidget):
                 s_bg = QColor("#10B981") if s_hover else QColor("#059669")
                 s_border = QColor("#D1FAE5") if s_hover else QColor("#6EE7B7")
                 s_fg = QColor("#FFFFFF")
-                s_label = "● 配信ON"
+                s_label = "● 限定ON"
         else:
-            s_bg = QColor("#6366F1") if s_hover else QColor("#4F46E5")
-            s_border = QColor("#E0E7FF") if s_hover else QColor("#A5B4FC")
-            s_fg = QColor("#FFFFFF")
-            s_label = "🎥 配信"
+            if s_hover:
+                s_bg = theme_active_bg
+                s_border = theme_active_border
+                s_fg = theme_active_fg
+            else:
+                s_bg = theme_idle_bg
+                s_border = theme_idle_border
+                s_fg = theme_idle_fg
+            s_label = "🎯 アプリ限定"
 
         painter.fillPath(s_path, s_bg)
         painter.setPen(QPen(s_border, border_w))
@@ -434,7 +475,7 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(s_fg)
         painter.drawText(s_rect, Qt.AlignmentFlag.AlignCenter, s_label)
 
-        # 3. 中央右: ロック / 解除切替ボタン（最も目立つオレンジ／完了グリーン塗りつぶし）
+        # 3. 中央: ロック / 解除切替ボタン（目立つオレンジ／完了グリーン塗りつぶしを維持）
         l_rect = QRectF(self._lock_rect.adjusted(inset, inset, -inset, -inset))
         l_path = QPainterPath()
         l_path.addRoundedRect(l_rect, radius, radius)
@@ -457,28 +498,48 @@ class LockToggleOverlayButton(QWidget):
         painter.setPen(text_color)
         painter.drawText(l_rect, Qt.AlignmentFlag.AlignCenter, label)
 
-        # 4. 一番右上: 最小化ボタン（ツール全体を隠して最大化ボタンだけ残す・完全不透過塗りつぶし）
+        # 4. 右寄り: 最小化ボタン（テーマカラー完全不透過塗りつぶし）
         m_rect = QRectF(self._minimize_rect.adjusted(inset, inset, -inset, -inset))
         m_path = QPainterPath()
         m_path.addRoundedRect(m_rect, radius, radius)
         m_hover = self._hovered_part == "minimize"
-        m_bg = QColor("#475569") if m_hover else QColor("#334155")
-        m_border = QColor("#F1F5F9") if m_hover else QColor("#CBD5E1")
-        m_fg = QColor("#FFFFFF")
+        if m_hover:
+            m_bg = theme_active_bg
+            m_border = theme_active_border
+            m_fg = theme_active_fg
+        else:
+            m_bg = theme_idle_bg
+            m_border = theme_idle_border
+            m_fg = theme_idle_fg
 
         painter.fillPath(m_path, m_bg)
         painter.setPen(QPen(m_border, border_w))
         painter.drawPath(m_path)
 
-        bar_w = max(10.0, layout.minimize_w * 0.34)
+        bar_w = max(10.0, layout.minimize_w * 0.36)
         bar_x = m_rect.center().x() - bar_w * 0.5
-        bar_y = m_rect.center().y() + max(2.5, layout.height * 0.08)
-        bar_pen_w = max(2.0, layout.height * 0.065)
+        bar_y = m_rect.center().y() + max(2.0, layout.height * 0.08)
+        bar_pen_w = max(2.0, layout.height * 0.07)
         painter.setPen(QPen(m_fg, bar_pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawLine(
             QPoint(int(round(bar_x)), int(round(bar_y))),
             QPoint(int(round(bar_x + bar_w)), int(round(bar_y))),
         )
+
+        # 5. 一番右上: 終了ボタン（従来の終了ボタンと同じ赤系・完全不透過塗りつぶし）
+        q_rect = QRectF(self._quit_rect.adjusted(inset, inset, -inset, -inset))
+        q_path = QPainterPath()
+        q_path.addRoundedRect(q_rect, radius, radius)
+        q_hover = self._hovered_part == "quit"
+        q_bg = QColor("#DC2626") if q_hover else QColor("#991B1B")
+        q_border = QColor("#FCA5A5") if q_hover else QColor("#F87171")
+        q_fg = QColor("#FFFFFF")
+
+        painter.fillPath(q_path, q_bg)
+        painter.setPen(QPen(q_border, border_w))
+        painter.drawPath(q_path)
+        painter.setPen(q_fg)
+        painter.drawText(q_rect, Qt.AlignmentFlag.AlignCenter, "✕ 終了")
         painter.end()
 
 
@@ -688,6 +749,7 @@ class KeyOverlayWindow(QWidget):
             on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
             on_toggle_minimize=self._on_minimize_button_clicked,
+            on_quit=self._on_quit,
             on_context_menu=self._on_lock_button_context_menu,
         )
         self._timer_controls = WaitTimerFloatingControls(
@@ -781,7 +843,7 @@ class KeyOverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAutoFillBackground(False)
         self.setMouseTracking(True)
-        self.setMinimumSize(260, 200)
+        self.setMinimumSize(324, 200)
         self._applying_big_screen = True
         try:
             self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
@@ -1376,7 +1438,7 @@ class KeyOverlayWindow(QWidget):
         act_reset_panels.triggered.connect(self._reset_big_screen_panel_positions)
         big_layout_menu.addAction(act_reset_panels)
 
-        act_streamer = QAction("配信者モード設定（対象アプリ限定記録）...", self)
+        act_streamer = QAction("アプリ限定表示設定（指定アプリ操作中のみ記録）...", self)
         act_streamer.triggered.connect(self._on_open_streamer_mode_dialog)
         menu.addAction(act_streamer)
 

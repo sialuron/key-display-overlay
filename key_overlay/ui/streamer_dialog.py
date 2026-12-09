@@ -35,7 +35,7 @@ class StreamerModeDialog(QDialog):
         self.streamer_mode_enabled: bool = enabled
         self.streamer_target_exe: str = target_exe
 
-        self.setWindowTitle("配信者モード設定（対象アプリ限定ログ記録）")
+        self.setWindowTitle("アプリ限定表示設定（指定アプリ操作中のみ記録）")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.resize(580, 390)
 
@@ -63,7 +63,7 @@ class StreamerModeDialog(QDialog):
         info_layout.setContentsMargins(8, 6, 8, 6)
         info_layout.setSpacing(4)
 
-        title_lbl = QLabel("配信者モードとは？（プライバシー・パスワード保護機能）")
+        title_lbl = QLabel("アプリ限定表示とは？（他アプリ操作時の非表示・プライバシー保護）")
         title_lbl.setStyleSheet("font-weight: bold; color: #0369A1; font-size: 13px; border: none;")
         info_layout.addWidget(title_lbl)
 
@@ -71,7 +71,7 @@ class StreamerModeDialog(QDialog):
             "• 指定したアプリケーション（.exe）のウィンドウが最前面（アクティブ）になっている間だけ、\n"
             "  キー・マウス入力をオーバーレイへ表示・記録します。\n"
             "• Alt+Tab でブラウザ・Discord・ログイン画面などへ切り替えた際は自動的に記録を一時停止するため、\n"
-            "  パスワードや個人チャットの内容が配信・録画に映り込むのを防げます。\n"
+            "  パスワードや個人チャットの内容が画面共有・録画・配信等に映り込むのを防げます。\n"
             "• Windows 標準機能で「いま最前面にあるウィンドウの実行ファイルパス」を確認しているだけであり、\n"
             "  ゲーム本体の解析・改変や連動は一切行いません。"
         )
@@ -82,7 +82,7 @@ class StreamerModeDialog(QDialog):
 
         # 有効化チェックボックス
         self._chk_enabled = QCheckBox(
-            "配信者モードを有効にする（指定した .exe がアクティブな間だけログを表示）"
+            "アプリ限定表示を有効にする（指定した .exe がアクティブな間だけログを表示）"
         )
         self._chk_enabled.setStyleSheet("font-weight: bold; font-size: 12.5px;")
         self._chk_enabled.toggled.connect(self._update_status_view)
@@ -116,8 +116,8 @@ class StreamerModeDialog(QDialog):
         root.addWidget(self._status_label)
 
         hint_lbl = QLabel(
-            "※ 配信者モードが ON のあいだ、対象アプリ以外を操作しているときはオーバーレイに「待機中」と表示されます。\n"
-            "※ ロック中でも右上の「配信」ボタンからいつでもこの画面を開いて切り替えられます。"
+            "※ アプリ限定表示が ON のあいだ、対象アプリ以外を操作しているときはオーバーレイに「待機中」と表示されます。\n"
+            "※ ロック中でも右上の「アプリ限定」ボタンからいつでもこの画面を開いて切り替えられます。"
         )
         hint_lbl.setWordWrap(True)
         hint_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
@@ -196,7 +196,7 @@ class StreamerModeDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "対象ファイル未指定",
-                "配信者モードを有効にするには、対象アプリケーションの .exe パスを指定してください。",
+                "アプリ限定表示を有効にするには、対象アプリケーションの .exe パスを指定してください。",
             )
             return
 
