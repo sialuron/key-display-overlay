@@ -743,14 +743,17 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         compact = compute_floating_bar_layout(big_screen=False)
         big = compute_floating_bar_layout(big_screen=True)
 
-        # 大画面モードでは見やすく控えめな中型サイズ（高さ 38px・10pt 太字）＋終了ボタン付きであること
+        # 大画面モードでは見やすく控えめな中型サイズ（高さ 38px・10pt 太字）＋表裏リセット・終了ボタン付きであること
         self.assertEqual(compact.height, 28)
         self.assertEqual(big.height, 38)
         self.assertGreater(big.height, compact.height)
         self.assertLessEqual(big.height, 44)
         self.assertGreater(big.font_pt, compact.font_pt)
+        self.assertGreater(compact.palette_reset_w, 0)
+        self.assertGreater(big.palette_reset_w, compact.palette_reset_w)
         self.assertGreater(compact.quit_w, 0)
         self.assertGreater(big.quit_w, compact.quit_w)
+        self.assertLessEqual(compact.full_width + 16, 400)
 
         # 1920x1080 大画面で既定の右側縦ログ上端（y≈98px）と右上ボタンバー（y=8..46）が重ならないこと
         _vx, vy, _vw, _vh = compute_big_screen_log_rect(1920, 1080, 420)
@@ -813,6 +816,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         btn = LockToggleOverlayButton(
             font_family="Meiryo UI",
             theme=get_theme("blue"),
+            on_reset_back_palette=noop,
             on_toggle=noop,
             on_big_screen_mode=noop,
             on_streamer_mode=noop,
@@ -821,7 +825,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
             on_context_menu=noop,
         )
 
-        # 1. 大画面モード・ロック中（5ボタン）: 全ボタンが完全不透過 (alpha=255) で描画されること
+        # 1. 大画面モード・ロック中（6ボタン）: 全ボタンが完全不透過 (alpha=255) で描画されること
         big = compute_floating_bar_layout(big_screen=True)
         btn.set_state(
             locked=True,
@@ -837,6 +841,7 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         btn.render(img_blue)
 
         for rect in (
+            btn._palette_reset_rect,
             btn._big_screen_rect,
             btn._streamer_rect,
             btn._lock_rect,
@@ -845,6 +850,12 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         ):
             px = img_blue.pixelColor(rect.left() + 6, rect.top() + 6)
             self.assertEqual(px.alpha(), 255)
+
+        # 表裏リセットボタンが鮮やかな赤系（R が高く G/B が低い）であること
+        reset_px = img_blue.pixelColor(btn._palette_reset_rect.left() + 8, btn._palette_reset_rect.top() + 8)
+        self.assertGreater(reset_px.red(), 195)
+        self.assertLess(reset_px.green(), 65)
+        self.assertLess(reset_px.blue(), 65)
 
         # ロックボタンはオレンジ系・終了ボタンは赤系を維持していること
         lock_px = img_blue.pixelColor(btn._lock_rect.left() + 8, btn._lock_rect.top() + 8)
@@ -873,13 +884,18 @@ class TestVisualizerStateAndLayout(unittest.TestCase):
         self.assertEqual(pink_big_px.alpha(), 255)
         self.assertNotEqual(blue_big_px.rgb(), pink_big_px.rgb())
 
-        # 各ラベルがボタン幅からはみ出さないこと
+        # 各ラベルがボタン幅からはみ出さないこと（大画面 10pt & 通常 8pt）
         fm = QFontMetrics(QFont("Meiryo UI", big.font_pt, QFont.Weight.Bold))
+        self.assertLess(fm.horizontalAdvance("↻ 表裏リセット"), btn._palette_reset_rect.width() - 4)
         self.assertLess(fm.horizontalAdvance("↩ 通常"), btn._big_screen_rect.width() - 4)
         self.assertLess(fm.horizontalAdvance("🎯 アプリ限定"), btn._streamer_rect.width() - 4)
         self.assertLess(fm.horizontalAdvance("● 限定ON"), btn._streamer_rect.width() - 4)
         self.assertLess(fm.horizontalAdvance("🔒 ロック"), btn._lock_rect.width() - 4)
         self.assertLess(fm.horizontalAdvance("✕ 終了"), btn._quit_rect.width() - 4)
+
+        compact = compute_floating_bar_layout(big_screen=False)
+        fm_c = QFontMetrics(QFont("Meiryo UI", compact.font_pt, QFont.Weight.Bold))
+        self.assertLess(fm_c.horizontalAdvance("表裏リセット"), compact.palette_reset_w - 4)
 
         # 2. 最小化中: 最大化ボタンもテーマカラー完全不透過であること
         btn.set_state(

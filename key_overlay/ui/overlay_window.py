@@ -141,7 +141,7 @@ class LockToggleOverlayButton(QWidget):
     メインのオーバーレイ本体は `WS_EX_TRANSPARENT` でゲームへクリック貫通させつつ、
     右上に追従するこの小さなウィンドウだけはクリックを受け取れるようにする。
     すべてのボタンを透過なしの塗りつぶしカラーで描画し、通常／アプリ限定／最小化はテーマカラー、
-    ロック／解除はオレンジ＆グリーン、終了は赤色で直感的に識別できるようにする。
+    表裏リセットは分かりやすい赤、ロック／解除はオレンジ＆グリーン、終了は濃赤色で識別できるようにする。
     最小化時はツール本体を隠し、右上の「最大化」ボタンだけを残してワンタッチで復元できる。
     """
 
@@ -150,6 +150,7 @@ class LockToggleOverlayButton(QWidget):
         *,
         font_family: str,
         theme: ThemePalette,
+        on_reset_back_palette: Callable[[], None],
         on_toggle: Callable[[], None],
         on_big_screen_mode: Callable[[], None],
         on_streamer_mode: Callable[[], None],
@@ -160,6 +161,7 @@ class LockToggleOverlayButton(QWidget):
         super().__init__()
         self._font_family = font_family
         self._theme = theme
+        self._on_reset_back_palette = on_reset_back_palette
         self._on_toggle = on_toggle
         self._on_big_screen_mode = on_big_screen_mode
         self._on_streamer_mode = on_streamer_mode
@@ -174,6 +176,7 @@ class LockToggleOverlayButton(QWidget):
         self._hovered_part: str | None = None
 
         self._layout: FloatingBarLayout = compute_floating_bar_layout(big_screen=False)
+        self._palette_reset_rect = QRect()
         self._big_screen_rect = QRect()
         self._streamer_rect = QRect()
         self._lock_rect = QRect()
@@ -202,8 +205,10 @@ class LockToggleOverlayButton(QWidget):
         self._layout = layout
         h = layout.height
         gap = layout.inner_gap
-        self._big_screen_rect = QRect(0, 0, layout.big_screen_w, h)
-        streamer_x = layout.big_screen_w + gap
+        self._palette_reset_rect = QRect(0, 0, layout.palette_reset_w, h)
+        big_x = layout.palette_reset_w + gap
+        self._big_screen_rect = QRect(big_x, 0, layout.big_screen_w, h)
+        streamer_x = big_x + layout.big_screen_w + gap
         self._streamer_rect = QRect(streamer_x, 0, layout.streamer_w, h)
         lock_x = streamer_x + layout.streamer_w + gap
         self._lock_rect = QRect(lock_x, 0, layout.lock_w, h)
@@ -218,6 +223,7 @@ class LockToggleOverlayButton(QWidget):
             self.setToolTip("最大化ボタン: クリックですべての項目を元の画面へ戻す（右クリックでメニュー）")
         else:
             self.setToolTip(
+                "表裏リセットボタン: 表裏パレットが逆転した際に履歴を消さず「表」へ戻す\n"
                 "大画面ボタン: モニターサイズ化（右ログ固定＋下部デバイス可視化）切替\n"
                 "アプリ限定ボタン: 指定したアプリ（.exe）操作中だけ記録する設定\n"
                 "ロックボタン: ロック / 解除切替（右クリックで詳細メニュー）\n"
@@ -289,6 +295,8 @@ class LockToggleOverlayButton(QWidget):
         if self._minimized:
             if self._restore_rect.contains(pos):
                 part = "restore"
+        elif self._palette_reset_rect.contains(pos):
+            part = "palette_reset"
         elif self._big_screen_rect.contains(pos):
             part = "big_screen"
         elif self._streamer_rect.contains(pos):
@@ -315,6 +323,8 @@ class LockToggleOverlayButton(QWidget):
             if self._minimized:
                 if self._restore_rect.contains(pos):
                     self._on_toggle_minimize()
+            elif self._palette_reset_rect.contains(pos):
+                self._on_reset_back_palette()
             elif self._big_screen_rect.contains(pos):
                 self._on_big_screen_mode()
             elif self._streamer_rect.contains(pos):
@@ -410,7 +420,23 @@ class LockToggleOverlayButton(QWidget):
             painter.end()
             return
 
-        # 1. 左端: 大画面モード切替ボタン（テーマカラー完全不透過塗りつぶし）
+        # 0. 一番左: 表裏リセットボタン（分かりやすい鮮やかな赤・完全不透過塗りつぶし）
+        p_rect = QRectF(self._palette_reset_rect.adjusted(inset, inset, -inset, -inset))
+        p_path = QPainterPath()
+        p_path.addRoundedRect(p_rect, radius, radius)
+        p_hover = self._hovered_part == "palette_reset"
+        p_bg = QColor("#EF4444") if p_hover else QColor("#DC2626")
+        p_border = QColor("#FEE2E2") if p_hover else QColor("#FCA5A5")
+        p_fg = QColor("#FFFFFF")
+        p_label = "↻ 表裏リセット" if self._big_screen else "表裏リセット"
+
+        painter.fillPath(p_path, p_bg)
+        painter.setPen(QPen(p_border, border_w))
+        painter.drawPath(p_path)
+        painter.setPen(p_fg)
+        painter.drawText(p_rect, Qt.AlignmentFlag.AlignCenter, p_label)
+
+        # 1. 大画面モード切替ボタン（テーマカラー完全不透過塗りつぶし）
         b_rect = QRectF(self._big_screen_rect.adjusted(inset, inset, -inset, -inset))
         b_path = QPainterPath()
         b_path.addRoundedRect(b_rect, radius, radius)
@@ -736,6 +762,7 @@ class KeyOverlayWindow(QWidget):
         self._lock_button = LockToggleOverlayButton(
             font_family=self.config.font_family,
             theme=self._theme,
+            on_reset_back_palette=self._on_reset_back_palette,
             on_toggle=self._on_lock_button_clicked,
             on_big_screen_mode=self._on_big_screen_button_clicked,
             on_streamer_mode=self._on_open_streamer_mode_dialog,
@@ -834,7 +861,7 @@ class KeyOverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAutoFillBackground(False)
         self.setMouseTracking(True)
-        self.setMinimumSize(324, 200)
+        self.setMinimumSize(392, 200)
         self._applying_big_screen = True
         try:
             self.setGeometry(self.config.x, self.config.y, self.config.width, self.config.height)
@@ -1487,6 +1514,10 @@ class KeyOverlayWindow(QWidget):
 
         menu.addSeparator()
 
+        act_reset_palette = QAction("表裏パレットを表にリセット", self)
+        act_reset_palette.triggered.connect(self._on_reset_back_palette)
+        menu.addAction(act_reset_palette)
+
         act_clear = QAction("履歴をクリア", self)
         act_clear.triggered.connect(self._on_clear_history)
         menu.addAction(act_clear)
@@ -1684,6 +1715,11 @@ class KeyOverlayWindow(QWidget):
         self._sync_floating_controls_state()
         self._sync_timer_controls()
         self._save_config_safely()
+        self.update()
+
+    def _on_reset_back_palette(self) -> None:
+        """表裏パレットが逆転した際に履歴を消さず「表」パレットへ即リセットする。"""
+        self.engine.reset_back_palette()
         self.update()
 
     def _on_clear_history(self) -> None:
@@ -2387,7 +2423,10 @@ class KeyOverlayWindow(QWidget):
 
             local_rect = QRect(0, 0, log_rect.width(), log_rect.height())
             overlaps_floating = (not self.config.big_screen_mode) or log_rect.intersects(floating_bar_rect)
-            effective_btn_reserve = btn_reserve if (not self.config.big_screen_mode) else 0
+            stack_below_floating = (not self.config.big_screen_mode) and (
+                (local_rect.width() - 16 - btn_reserve) < 120
+            )
+            effective_btn_reserve = 0 if (self.config.big_screen_mode or stack_below_floating) else btn_reserve
 
             # --- 縦ログパネル（通常モード時はウィンドウ全体）を描画 ---
             painter.save()
@@ -2404,10 +2443,10 @@ class KeyOverlayWindow(QWidget):
                 painter.fillPath(panel_path, QColor(r, g, b, bg_alpha))
 
             # 配置調整モードの枠線・ガイド・各種ツールバー（ロック時はすべて非表示）
-            # 大画面モードで縦ログを右上ボタンバーと重なる位置へ寄せた場合は、ボタンバー下端の直下から描画する
+            # ボタンバーと重なる位置（大画面で寄せた場合・通常モードで横幅が狭い場合）は直下から描画する
             top_y = (
                 max(8, floating_bar_rect.bottom() - log_rect.top() + 8)
-                if (self.config.big_screen_mode and overlaps_floating)
+                if ((self.config.big_screen_mode and overlaps_floating) or stack_below_floating)
                 else 8
             )
             if not self._click_through:
@@ -2479,7 +2518,7 @@ class KeyOverlayWindow(QWidget):
             else:
                 self._clear_edit_toolbar_rects()
 
-            # 現在押下中バー（通常モードロック中でフローティングボタンと重なる位置なら右余白を確保）
+            # 現在押下中バー（通常モードロック中でフローティングボタンと横並びなら右余白を確保）
             if self.config.show_current_pressed_bar:
                 reserve_right = effective_btn_reserve if self._click_through else 0
                 top_y = self._paint_current_pressed_bar(
@@ -2489,7 +2528,7 @@ class KeyOverlayWindow(QWidget):
                     reserve_right=reserve_right,
                     now=now,
                 )
-            elif self._click_through and (not self.config.big_screen_mode) and overlaps_floating:
+            elif self._click_through and (not self.config.big_screen_mode) and overlaps_floating and not stack_below_floating:
                 # 通常モードで NOW バー非表示時はロックボタンの下から履歴を描画して重なりを防ぐ
                 top_y += _BANNER_HEIGHT + 6
 

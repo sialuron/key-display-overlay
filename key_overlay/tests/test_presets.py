@@ -355,6 +355,101 @@ class TestPresets(unittest.TestCase):
         self.assertEqual(normalized[2].bindings, {"LMB": "3番攻撃"})
         self.assertEqual(normalized[2].switch_keys, ["3"])
 
+    def test_weapon_switch_auto_resets_back_palette_and_manual_reset_keeps_history(self) -> None:
+        from key_overlay.config import OverlayConfig
+        from key_overlay.history import KeyHistoryEngine
+        from key_overlay.models import DeviceType, InputAction, InputEvent
+        from key_overlay.presets import BACK_PALETTE_MODE_HOLD, BACK_PALETTE_MODE_TOGGLE
+
+        # 1. トグル方式: 裏パレット中に武器切替キー（単体・コンボ・ホイール）を押すと自動で表へ初期化されること
+        engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=40))
+        engine.set_back_palette_config({"KEY_R"}, BACK_PALETTE_MODE_TOGGLE)
+        engine.set_weapon_palette_config(
+            weapon_count=6,
+            switch_map={"KEY_1": 0, "KEY_2": 1, "MOUSE_WHEEL_DOWN": 2},
+            switch_combos=[(frozenset({"KEY_LSHIFT", "KEY_3"}), 3)],
+        )
+
+        # R で裏パレット ON
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 1.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.RELEASE, KeyCategory.ACTION, 1.05)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+
+        # 武器 2 へ切替 → 自動で表パレットへリセット
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.PRESS, KeyCategory.ACTION, 1.2)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.RELEASE, KeyCategory.ACTION, 1.25)
+        )
+        self.assertEqual(engine.active_weapon_index, 1)
+        self.assertFalse(engine.is_back_palette_active())
+        self.assertFalse(engine.entries[0].is_back_palette)
+
+        # 次の攻撃は表パレット扱いになること
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.PRESS, KeyCategory.MOUSE, 1.4)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_LMB", "LMB", InputAction.RELEASE, KeyCategory.MOUSE, 1.45)
+        )
+        self.assertFalse(engine.entries[0].is_back_palette)
+
+        # 再度裏パレット ON → 同時押し武器切替（Shift+3）でも表へリセットされること
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 2.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.RELEASE, KeyCategory.ACTION, 2.05)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_LSHIFT", "Shift", InputAction.PRESS, KeyCategory.MODIFIER, 2.2)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_3", "3", InputAction.PRESS, KeyCategory.ACTION, 2.22)
+        )
+        self.assertEqual(engine.active_weapon_index, 3)
+        self.assertFalse(engine.is_back_palette_active())
+
+        # 再度裏パレット ON → ホイール武器切替でも表へリセットされること
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 3.0)
+        )
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.RELEASE, KeyCategory.ACTION, 3.05)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+        engine.process_event(
+            InputEvent(DeviceType.MOUSE, "MOUSE_WHEEL_DOWN", "Wheel↓", InputAction.WHEEL, KeyCategory.WHEEL, 3.2)
+        )
+        self.assertEqual(engine.active_weapon_index, 2)
+        self.assertFalse(engine.is_back_palette_active())
+
+        # 2. 右上の「表裏リセット」ボタン: 履歴を消さずに裏→表へ強制リセットできること
+        engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 4.0)
+        )
+        self.assertTrue(engine.is_back_palette_active())
+        history_count_before = len(engine.entries)
+        self.assertTrue(engine.reset_back_palette())
+        self.assertFalse(engine.is_back_palette_active())
+        self.assertEqual(len(engine.entries), history_count_before)
+
+        # 3. ホールド方式で切替キーが押しっぱなし張り付きになっても reset_back_palette() で表へ戻せること
+        hold_engine = KeyHistoryEngine(OverlayConfig(merge_window_ms=40))
+        hold_engine.set_back_palette_config({"KEY_R"}, BACK_PALETTE_MODE_HOLD)
+        hold_engine.process_event(
+            InputEvent(DeviceType.KEYBOARD, "KEY_R", "R", InputAction.PRESS, KeyCategory.ACTION, 1.0)
+        )
+        self.assertTrue(hold_engine.is_back_palette_active())
+        self.assertTrue(hold_engine.reset_back_palette())
+        self.assertFalse(hold_engine.is_back_palette_active())
+
 
 if __name__ == "__main__":
     unittest.main()

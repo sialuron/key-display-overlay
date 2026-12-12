@@ -91,6 +91,7 @@ class KeyHistoryEngine:
     def set_active_weapon_index(self, weapon_index: int) -> bool:
         if 0 <= weapon_index < self._weapon_count and self._active_weapon_index != weapon_index:
             self._active_weapon_index = weapon_index
+            self._back_palette_toggled = False
             return True
         return False
 
@@ -102,9 +103,15 @@ class KeyHistoryEngine:
             return self._back_palette_toggled
         return any(normalize_key_token(code) in self._switch_codes for code in self._pressed)
 
-    def reset_back_palette(self) -> None:
-        """トグル方式の裏パレット状態を表パレットへ戻す。"""
+    def reset_back_palette(self) -> bool:
+        """表裏パレット状態を表（フロント）へ強制リセットする（履歴は保持）。状態が変わったら True を返す。"""
+        was_back = self.is_back_palette_active()
         self._back_palette_toggled = False
+        if self._switch_codes:
+            for code in list(self._pressed):
+                if normalize_key_token(code) in self._switch_codes:
+                    self._pressed.pop(code, None)
+        return was_back != self.is_back_palette_active()
 
     def sync_max_rows(self) -> None:
         """設定変更後に最大保持行数を同期する。"""
@@ -206,6 +213,10 @@ class KeyHistoryEngine:
             self._active_weapon_index = self._weapon_switch_map[norm_code]
             is_weapon_switch = True
 
+        # 武器を切り替えた場合、PSO2:NGS の仕様に合わせて表裏パレットを表へ自動初期化する
+        if is_weapon_switch:
+            self._back_palette_toggled = False
+
         if self.config.wasd_as_direction and event.code in WASD_CODES:
             return self._handle_wasd_change(event.timestamp, is_press=True)
 
@@ -247,7 +258,7 @@ class KeyHistoryEngine:
             direction=current_dir,
             badges=[badge],
             active_codes={event.code},
-            is_back_palette=(False if is_switch_key else active_back),
+            is_back_palette=(False if (is_switch_key or is_weapon_switch) else active_back),
             weapon_index=self._active_weapon_index,
         )
         self._entries.appendleft(entry)
@@ -272,6 +283,26 @@ class KeyHistoryEngine:
         return True
 
     def _handle_wheel(self, event: InputEvent) -> bool:
+        norm_code = normalize_key_token(event.code)
+        is_switch_key = norm_code in self._switch_codes
+        if is_switch_key and self._back_palette_mode == BACK_PALETTE_MODE_TOGGLE:
+            self._back_palette_toggled = not self._back_palette_toggled
+
+        is_weapon_switch = False
+        if self._weapon_switch_combos:
+            pressed_norm = {normalize_key_token(c) for c in self._pressed} | {norm_code}
+            for cset, target_idx in self._weapon_switch_combos:
+                if norm_code in cset and cset.issubset(pressed_norm):
+                    self._active_weapon_index = target_idx
+                    is_weapon_switch = True
+                    break
+        if not is_weapon_switch and norm_code in self._weapon_switch_map:
+            self._active_weapon_index = self._weapon_switch_map[norm_code]
+            is_weapon_switch = True
+
+        if is_weapon_switch:
+            self._back_palette_toggled = False
+
         badge = KeyBadge(
             code=event.code,
             label=self.config.resolve_label(event.code, event.label),
@@ -288,7 +319,7 @@ class KeyHistoryEngine:
             badges=[badge],
             active_codes=set(),
             is_instant_only=True,
-            is_back_palette=self.is_back_palette_active(),
+            is_back_palette=(False if (is_switch_key or is_weapon_switch) else self.is_back_palette_active()),
             weapon_index=self._active_weapon_index,
         )
         self._entries.appendleft(entry)

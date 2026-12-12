@@ -1038,8 +1038,9 @@ def resolve_big_screen_panel_rects(
 
 @dataclass(frozen=True)
 class FloatingBarLayout:
-    """右上の常時操作ボタンバー（大画面・アプリ限定・ロック・最小化・終了 / 最大化）の寸法定義。"""
+    """右上の常時操作ボタンバー（表裏リセット・大画面・アプリ限定・ロック・最小化・終了 / 最大化）の寸法定義。"""
 
+    palette_reset_w: int
     big_screen_w: int
     streamer_w: int
     lock_w: int
@@ -1055,7 +1056,9 @@ class FloatingBarLayout:
     @property
     def full_width(self) -> int:
         return (
-            self.big_screen_w
+            self.palette_reset_w
+            + self.inner_gap
+            + self.big_screen_w
             + self.inner_gap
             + self.streamer_w
             + self.inner_gap
@@ -1075,6 +1078,7 @@ def compute_floating_bar_layout(*, big_screen: bool) -> FloatingBarLayout:
     """
     if big_screen:
         return FloatingBarLayout(
+            palette_reset_w=114,
             big_screen_w=88,
             streamer_w=108,
             lock_w=92,
@@ -1088,13 +1092,14 @@ def compute_floating_bar_layout(*, big_screen: bool) -> FloatingBarLayout:
             border_width=1.6,
         )
     return FloatingBarLayout(
-        big_screen_w=62,
-        streamer_w=84,
-        lock_w=66,
-        minimize_w=28,
-        quit_w=52,
-        restore_w=86,
-        inner_gap=4,
+        palette_reset_w=78,
+        big_screen_w=60,
+        streamer_w=82,
+        lock_w=64,
+        minimize_w=26,
+        quit_w=50,
+        restore_w=82,
+        inner_gap=3,
         height=28,
         font_pt=8,
         corner_radius=6.0,
