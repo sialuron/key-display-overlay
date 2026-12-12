@@ -220,7 +220,7 @@ def resolve_weapon_index_for_number(
     weapons: Iterable["WeaponPalette"],
     weapon_number: int,
 ) -> int | None:
-    """OCR 等で読み取った武器番号（1〜6）に対応する `weapons` インデックスを返す。
+    """指定された武器番号（1〜6）に対応する `weapons` インデックスを返す。
 
     1. タブ名が `"1"`〜`"6"`（または `"武器1"`〜`"武器6"`）として一致するタブを最優先で返す。
     2. 既存カスタム名プリセットとの互換のため、該当名が無ければ 1 始まりの位置 (`weapon_number - 1`) を返す。

@@ -11,6 +11,8 @@ from key_overlay.presets import (
     DEFAULT_PRESETS_DIR,
     ActionPreset,
     PresetManager,
+    WeaponPalette,
+    normalize_fixed_weapon_tabs,
     normalize_key_token,
     sanitize_preset_id,
 )
@@ -340,6 +342,18 @@ class TestPresets(unittest.TestCase):
             InputEvent(DeviceType.KEYBOARD, "KEY_2", "2", InputAction.PRESS, KeyCategory.ACTION, 1.05)
         )
         self.assertEqual(engine.active_weapon_index, 1)
+
+    def test_normalize_fixed_weapon_tabs_always_returns_1_to_6(self) -> None:
+        legacy = [
+            WeaponPalette(name="武器1", bindings={"LMB": "通常攻撃"}),
+            WeaponPalette(name="武器3", bindings={"LMB": "3番攻撃"}, switch_keys=["3"]),
+        ]
+        normalized = normalize_fixed_weapon_tabs(legacy)
+        self.assertEqual([w.name for w in normalized], ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(normalized[0].bindings, {"LMB": "通常攻撃"})
+        self.assertEqual(normalized[1].bindings, {})
+        self.assertEqual(normalized[2].bindings, {"LMB": "3番攻撃"})
+        self.assertEqual(normalized[2].switch_keys, ["3"])
 
 
 if __name__ == "__main__":

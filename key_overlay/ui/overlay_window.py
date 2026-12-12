@@ -26,7 +26,6 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QIcon,
-    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -57,12 +56,10 @@ from ..models import (
     KeyCategory,
     format_elapsed_hms,
 )
-from ..palette_ocr import PaletteOcrTracker
 from ..presets import (
     ActionPreset,
     PresetManager,
     gamepad_code_to_token,
-    resolve_weapon_index_for_number,
 )
 from ..themes import ThemePalette, get_theme, list_themes
 from ..visualizer_state import (
@@ -78,7 +75,6 @@ from ..visualizer_state import (
     compute_floating_bar_layout,
     evaluate_info_ticker_frame,
     resolve_big_screen_panel_rects,
-    resolve_ocr_palette_screen_rect,
     snap_panel_rect,
     snap_panel_resize,
 )
@@ -94,7 +90,6 @@ from .input_visualizer import (
     compute_timer_button_rects,
     paint_info_ticker_card,
     paint_input_visualizer_dock,
-    paint_ocr_palette_roi_card,
     paint_wait_timer_card,
 )
 from .key_capture import KeyCaptureDialog
@@ -703,15 +698,12 @@ class KeyOverlayWindow(QWidget):
         self._last_timer_second = -1
         self._last_wait_timer_tenth = -1
         self._last_info_signature: tuple[str, str, int] = ("", "", -1)
-        self.palette_ocr = PaletteOcrTracker(digit_confirm_frames=2)
-        self._last_ocr_poll_at: float = 0.0
         self._font_minus_rect = QRect()
         self._font_plus_rect = QRect()
         self._quit_btn_rect = QRect()
         self._preset_select_rect = QRect()
         self._preset_edit_rect = QRect()
         self._theme_select_rect = QRect()
-        self._ocr_toggle_rect = QRect()
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
@@ -733,7 +725,6 @@ class KeyOverlayWindow(QWidget):
         self._hovered_panel_id: str | None = None
         self._active_snap_guides: list[SnapGuide] = []
         self._viz_toggle_rects: dict[str, QRect] = {}
-        self._ocr_guide_rect = QRect()
         self._big_dev_actions: dict[str, QAction] = {}
         self._big_log_layout_actions: dict[str, QAction] = {}
         self._theme_actions: dict[str, QAction] = {}
@@ -1225,82 +1216,6 @@ class KeyOverlayWindow(QWidget):
             self._set_big_screen_device_visibility("timer", not self.config.big_screen_show_timer)
         elif device == "info":
             self._set_big_screen_device_visibility("info", not self.config.big_screen_show_info)
-        elif device == "ocr_palette":
-            self._set_ocr_auto_detect_enabled(not self.config.ocr_auto_detect_enabled)
-
-    def _set_ocr_auto_detect_enabled(self, enabled: bool) -> None:
-        """OCR（色判定＋武器番号 1〜6 認識）による自動判別の ON/OFF を切り替える。"""
-        enabled = bool(enabled)
-        if enabled == self.config.ocr_auto_detect_enabled:
-            return
-        self.config.ocr_auto_detect_enabled = enabled
-        if hasattr(self, "_act_ocr_auto_detect") and self._act_ocr_auto_detect.isChecked() != enabled:
-            self._act_ocr_auto_detect.setChecked(enabled)
-        if not enabled:
-            self.palette_ocr.reset()
-            self.engine.set_ocr_back_palette_override(None)
-        else:
-            self._last_ocr_poll_at = 0.0
-        self._save_config_safely()
-        self.update()
-
-    def _poll_palette_ocr(self, now: float) -> bool:
-        """設定された監視エリアのみを画面キャプチャし、裏パレット（オレンジ色）と武器番号（1〜6）を自動判別する。"""
-        if not self.config.ocr_auto_detect_enabled:
-            return False
-        if self._minimized or self._is_streamer_recording_paused():
-            return False
-        if (now - self._last_ocr_poll_at) < 0.10:
-            return False
-        self._last_ocr_poll_at = now
-
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if screen is None:
-            return False
-        sgeo = screen.geometry()
-        rx, ry, rw, rh = resolve_ocr_palette_screen_rect(
-            sgeo.width(),
-            sgeo.height(),
-            custom_positions=self.config.big_screen_panel_positions,
-            custom_sizes=self.config.big_screen_panel_sizes,
-        )
-        if rw < 14 or rh < 10:
-            return False
-
-        try:
-            pixmap = screen.grabWindow(0, rx, ry, rw, rh)
-        except Exception:
-            return False
-        if pixmap.isNull():
-            return False
-
-        img = pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
-        if img.isNull() or img.width() < 14 or img.height() < 10:
-            return False
-
-        prev_back = self.palette_ocr.is_back_palette
-        prev_num = self.palette_ocr.weapon_number
-        raw_buf = bytes(img.constBits())
-        result = self.palette_ocr.analyze_rgb(
-            raw_buf,
-            img.width(),
-            img.height(),
-            bytes_per_line=img.bytesPerLine(),
-        )
-
-        changed = self.engine.set_ocr_back_palette_override(result.is_back_palette)
-        if result.weapon_number is not None and self._active_preset is not None:
-            target_idx = resolve_weapon_index_for_number(
-                self._active_preset.weapons,
-                result.weapon_number,
-            )
-            if target_idx is not None:
-                if self.engine.set_active_weapon_index(target_idx):
-                    changed = True
-
-        if result.is_back_palette != prev_back or result.weapon_number != prev_num:
-            changed = True
-        return changed
 
     def _set_big_screen_log_layout(self, layout: str) -> None:
         normalized = layout if layout in ("vertical", "horizontal", "both") else "vertical"
@@ -1408,12 +1323,6 @@ class KeyOverlayWindow(QWidget):
         act_edit_info_text = QAction("情報パネルの自由記入欄を編集...", self)
         act_edit_info_text.triggered.connect(self._on_edit_info_text)
         big_dev_menu.addAction(act_edit_info_text)
-
-        self._act_ocr_auto_detect = QAction("武器切替＆表裏パレット自動認識機能", self)
-        self._act_ocr_auto_detect.setCheckable(True)
-        self._act_ocr_auto_detect.setChecked(self.config.ocr_auto_detect_enabled)
-        self._act_ocr_auto_detect.triggered.connect(self._set_ocr_auto_detect_enabled)
-        menu.addAction(self._act_ocr_auto_detect)
 
         big_layout_menu = menu.addMenu("大画面ログ配置")
         self._big_log_layout_group = QActionGroup(self)
@@ -1937,9 +1846,6 @@ class KeyOverlayWindow(QWidget):
                 self._last_info_signature = info_sig
                 info_ticked = True
 
-        # OCR 自動判別（監視エリアのみを約 150ms 間隔で解析）
-        ocr_ticked = self._poll_palette_ocr(now)
-
         if not self._minimized and (
             changed
             or has_active_hold
@@ -1949,7 +1855,6 @@ class KeyOverlayWindow(QWidget):
             or timer_ticked
             or wait_timer_ticked
             or info_ticked
-            or ocr_ticked
         ):
             self.update()
 
@@ -2010,9 +1915,6 @@ class KeyOverlayWindow(QWidget):
             if self._theme_select_rect.contains(pos):
                 popup_pos = self.mapToGlobal(self._theme_select_rect.bottomLeft())
                 self._theme_menu.popup(popup_pos)
-                return
-            if self._ocr_toggle_rect.contains(pos):
-                self._set_ocr_auto_detect_enabled(not self.config.ocr_auto_detect_enabled)
                 return
             if self._log_layout_vertical_rect.contains(pos):
                 self._set_big_screen_log_layout("vertical")
@@ -2079,9 +1981,7 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel(self, pos: QPoint) -> str | None:
         """大画面モードで指定座標に含まれるドラッグ対象パネル ID を前面優先で返す。"""
-        if "ocr_palette" in self._big_panel_rects and self._ocr_guide_rect.contains(pos):
-            return "ocr_palette"
-        for pid in ("ocr_palette", "info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -2092,12 +1992,9 @@ class KeyOverlayWindow(QWidget):
 
     def _hit_test_big_screen_panel_resize(self, pos: QPoint) -> tuple[str, str] | None:
         """大画面モードで指定座標がパネルの辺／角リサイズ領域内なら `(panel_id, edges)` を返す。"""
-        # OCR 説明カード（最前面ドラッグハンドル）上は常に移動ドラッグ扱いとし、背面パネルのリサイズを奪わない
-        if "ocr_palette" in self._big_panel_rects and self._ocr_guide_rect.contains(pos):
-            return None
         edge_pad = 8
         corner_pad = 16
-        for pid in ("ocr_palette", "info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
+        for pid in ("info", "timer", "keyboard", "mouse", "gamepad", "horizontal_log", "vertical_log"):
             rect_tuple = self._big_panel_rects.get(pid)
             if rect_tuple is None:
                 continue
@@ -2251,9 +2148,6 @@ class KeyOverlayWindow(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._theme_select_rect.contains(pos):
             hovered = "theme_select"
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
-        elif self._ocr_toggle_rect.contains(pos):
-            hovered = "ocr_toggle"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._log_layout_vertical_rect.contains(pos):
             hovered = "layout_vertical"
@@ -2463,7 +2357,6 @@ class KeyOverlayWindow(QWidget):
                 top_y = self._paint_edit_toolbar(painter, top_y, edit_local.width())
                 top_y = self._paint_preset_toolbar(painter, top_y, edit_local.width())
                 top_y = self._paint_theme_toolbar(painter, top_y, edit_local.width())
-                top_y = self._paint_ocr_toolbar(painter, top_y, edit_local.width())
                 self._paint_log_layout_toolbar(painter, top_y, edit_local.width())
 
                 offset = edit_rect.topLeft()
@@ -2473,7 +2366,6 @@ class KeyOverlayWindow(QWidget):
                 self._preset_select_rect.translate(offset)
                 self._preset_edit_rect.translate(offset)
                 self._theme_select_rect.translate(offset)
-                self._ocr_toggle_rect.translate(offset)
                 self._log_layout_vertical_rect.translate(offset)
                 self._log_layout_horizontal_rect.translate(offset)
                 self._log_layout_both_rect.translate(offset)
@@ -2556,9 +2448,6 @@ class KeyOverlayWindow(QWidget):
                 # カラーテーマ選択ツールバー（配置調整中のみ表示）
                 top_y = self._paint_theme_toolbar(painter, top_y, local_rect.width())
 
-                # OCR 自動判別（武器番号・裏パレット）ON/OFF ツールバー（配置調整中のみ表示）
-                top_y = self._paint_ocr_toolbar(painter, top_y, local_rect.width())
-
                 # 大画面モード編集中のみログ配置（縦／横／両方／リセット）切替バーを表示
                 if self.config.big_screen_mode:
                     top_y = self._paint_log_layout_toolbar(painter, top_y, local_rect.width())
@@ -2577,7 +2466,6 @@ class KeyOverlayWindow(QWidget):
                     self._preset_select_rect.translate(offset)
                     self._preset_edit_rect.translate(offset)
                     self._theme_select_rect.translate(offset)
-                    self._ocr_toggle_rect.translate(offset)
                     self._log_layout_vertical_rect.translate(offset)
                     self._log_layout_horizontal_rect.translate(offset)
                     self._log_layout_both_rect.translate(offset)
@@ -2822,27 +2710,6 @@ class KeyOverlayWindow(QWidget):
         else:
             self._info_edit_rect = QRect()
 
-        # --- 大画面モード・編集中のみ: OCR 武器パレット監視枠を描画（ロック中は非表示） ---
-        if self.config.big_screen_mode and not self._click_through and "ocr_palette" in panel_rects:
-            ox, oy, ow, oh = panel_rects["ocr_palette"]
-            ocr_toggle_rect, ocr_guide_rect = paint_ocr_palette_roi_card(
-                painter,
-                QRect(ox, oy, ow, oh),
-                theme=theme,
-                is_on=self.config.ocr_auto_detect_enabled,
-                detected_back_palette=self.palette_ocr.is_back_palette,
-                detected_weapon_number=self.palette_ocr.weapon_number,
-                hovered_toggle=(self._hovered_btn == "viz_ocr_palette"),
-                hovered_device=self._hovered_panel_id,
-                dragging_device=(self._dragging_panel_id or self._resizing_panel_id),
-                font_family=self.config.font_family,
-                viewport_rect=full_rect,
-            )
-            self._viz_toggle_rects["ocr_palette"] = ocr_toggle_rect
-            self._ocr_guide_rect = ocr_guide_rect
-        else:
-            self._ocr_guide_rect = QRect()
-
         # ドラッグ・リサイズ中のマグネット吸着ガイド線を最前面に描画
         if (
             not self._click_through
@@ -2913,7 +2780,6 @@ class KeyOverlayWindow(QWidget):
         self._preset_select_rect = QRect()
         self._preset_edit_rect = QRect()
         self._theme_select_rect = QRect()
-        self._ocr_toggle_rect = QRect()
         self._log_layout_vertical_rect = QRect()
         self._log_layout_horizontal_rect = QRect()
         self._log_layout_both_rect = QRect()
@@ -3229,63 +3095,6 @@ class KeyOverlayWindow(QWidget):
             Qt.AlignmentFlag.AlignCenter,
             "▾",
         )
-
-        return top_y + bar_h + 6
-
-    def _paint_ocr_toolbar(self, painter: QPainter, top_y: int, width: int) -> int:
-        """配置調整モード専用の OCR 自動判別（武器番号・裏パレット）ON/OFF バーを描画する。"""
-        theme = self._theme
-        bar_h = 28
-        bar_rect = QRectF(8, top_y, width - 16, bar_h)
-        bar_path = QPainterPath()
-        bar_path.addRoundedRect(bar_rect, 6, 6)
-        painter.fillPath(bar_path, QColor(theme.surface_bg))
-        painter.setPen(QPen(QColor(theme.surface_border), 1.0))
-        painter.drawPath(bar_path)
-
-        btn_h = 22
-        btn_y = top_y + (bar_h - btn_h) // 2
-
-        label_font = QFont(self.config.font_family, 8, QFont.Weight.Bold)
-        painter.setFont(label_font)
-        painter.setPen(QColor(theme.text_secondary))
-        x = 14
-        if width >= 340:
-            label_text = "武器＆表裏自動認識"
-            label_w = 118
-        else:
-            label_text = "自動認識"
-            label_w = 56
-        painter.drawText(QRect(x, top_y, label_w, bar_h), Qt.AlignmentFlag.AlignVCenter, label_text)
-        x += label_w + 4
-
-        is_on = self.config.ocr_auto_detect_enabled
-        btn_w = max(84, int(bar_rect.right()) - x - 4)
-        self._ocr_toggle_rect = QRect(x, btn_y, btn_w, btn_h)
-        btn_path = QPainterPath()
-        btn_path.addRoundedRect(QRectF(self._ocr_toggle_rect), 4, 4)
-        is_hover = self._hovered_btn == "ocr_toggle"
-        if is_on:
-            bg = QColor(5, 150, 105, 245 if is_hover else 215)
-            border = QColor("#6EE7B7")
-            fg = QColor("#FFFFFF")
-            pal_txt = "裏" if self.palette_ocr.is_back_palette else "表"
-            num_txt = f"#{self.palette_ocr.weapon_number}" if self.palette_ocr.weapon_number is not None else "#-"
-            btn_label = f"● ON（{pal_txt} / {num_txt}）"
-        else:
-            bg = QColor(theme.key_idle_bg)
-            if is_hover:
-                bg = bg.darker(108) if theme.is_light else bg.lighter(122)
-            border = QColor(theme.accent) if is_hover else QColor(theme.surface_border)
-            fg = QColor(theme.text_primary) if is_hover else QColor(theme.text_secondary)
-            btn_label = "OFF（既存キー判別）" if btn_w >= 136 else "OFF（キー判別）"
-
-        painter.fillPath(btn_path, bg)
-        painter.setPen(QPen(border, 1.2 if is_on else 1.0))
-        painter.drawPath(btn_path)
-        painter.setFont(QFont(self.config.font_family, 8, QFont.Weight.Bold))
-        painter.setPen(fg)
-        painter.drawText(self._ocr_toggle_rect, Qt.AlignmentFlag.AlignCenter, btn_label)
 
         return top_y + bar_h + 6
 
