@@ -1,21 +1,85 @@
-MIT License
+NGS Key Display Overlay — Proprietary License (All Rights Reserved / 二次配布禁止)
 
-Copyright (c) 2026 sialuron
+Copyright (c) 2026 sialuron. All Rights Reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+================================================================================
+日本語（正文 / Authoritative Japanese Version）
+================================================================================
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+本ソフトウェア（NGS Key Display Overlay のソースコード、実行ファイル、配布用 ZIP
+パッケージ、および付属ドキュメントを含みます。以下「本ソフトウェア」）に関する
+一切の権利は、著作権者（sialuron）に留保されます（All Rights Reserved）。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+本ソフトウェアは、パソコン上でキーボード・マウス・ゲームパッドの操作をツール上に
+表示する単体動作のヴィジュアライザーツールであり、画面の配信や録画時にオーバー
+レイ表示することで操作を見せる目的で制作されています。ゲームプレイの自動化や補佐、
+MOD やデータ改変などを目的としたツールではありません。
+
+1. 利用許諾（許可される範囲）
+   利用者は、以下の条件をすべて遵守する場合に限り、個人利用の範囲内で本ソフト
+   ウェアを無償でダウンロード・実行・使用することができます。
+   (1) 現状は管理者権限で動作させるため、Windows セキュリティ（SmartScreen 等）
+       を避けて（許可して）起動する必要があります。この設定ができない環境では、
+       本ソフトウェアを使用できません。
+   (2) オーバーレイツールのため、OBS などの配信画面用途・録画用途のみに使用して
+       ください（OBS の画面上でゲーム画面の手前にオーバーレイ表示する用途）。
+
+2. 禁止事項（二次配布の禁止）
+   著作権者の事前の書面による許可なく、以下の行為を行うことを禁止します。
+   (1) 本ソフトウェア（ソースコード、実行ファイル、ZIP パッケージ、改変物のいずれ
+       も含みます）の二次配布、再配布、再公開、第三者への転載・共有・販売
+   (2) 本ソフトウェアを悪用目的・不正行為・ゲーム規約違反を助長する目的で使用ま
+       たは改変すること
+   ※ 万が一、本ソフトウェアが悪用ツールと認定された場合であっても、二次配布を行っ
+      た者および二次配布先に対する保証・サポートは一切できません。
+
+3. 試作・非公式・無保証・免責事項（自己責任）
+   (1) 本ソフトウェアは試作段階かつ個人制作の非公式ツールであり、株式会社セガ
+       （SEGA Corporation）およびその関連会社とは一切関係ありません。
+   (2) 本ソフトウェアの使用は、ゲーム運営会社等からの厳罰（アカウント停止・利用
+       制限等を含みます）の対象となる可能性があります。利用者はこれを十分に理解
+       したうえで、あくまで自己責任において使用するものとします。
+   (3) 本ソフトウェアは「現状有姿（AS IS）」で提供され、商品性、特定目的への適
+       合性、非侵害性その他一切の明示または黙示の保証を行いません。本ソフトウェ
+       アの使用または使用不能から生じたいかなる損害についても、著作権者は一切の
+       責任を負いません。
+
+4. 同梱サードパーティ製オープンソースソフトウェアについて
+   本ソフトウェアの配布パッケージに同梱されているサードパーティ製コンポーネント
+   （PySide6 / Qt 6 [LGPL-3.0]、Python ランタイム [PSF-2.0]、OpenSSL [Apache-2.0]、
+   libffi [MIT] 等）には、それぞれのオープンソースライセンスが適用されます。
+   本ライセンスのいかなる条項も、GNU LGPL Version 3 に基づく対象動的ライブラリ
+   の差し替え、および当該変更のデバッグに必要な範囲におけるリバースエンジニアリ
+   ングを行う利用者の権利を制限するものではありません。詳細は同梱の
+   THIRD_PARTY_NOTICES.md および licenses/ ディレクトリをご参照ください。
+
+================================================================================
+English Summary (For Reference)
+================================================================================
+
+Copyright (c) 2026 sialuron. All Rights Reserved.
+
+This Software is a standalone input visualizer tool created solely for showing
+keyboard, mouse, and gamepad inputs as an overlay during streaming or recording
+(e.g., in OBS). It is NOT intended for gameplay automation, assistance, modding,
+or game data modification.
+
+- Permitted Use: Personal, non-commercial use strictly for streaming/recording
+  overlay purposes, provided you accept running it with Administrator/UAC
+  permissions and Windows security exclusions.
+- Redistribution Prohibited: Secondary redistribution, re-uploading, sharing,
+  or commercial distribution of the Software (source code, binaries, packages,
+  or derivative works) is strictly prohibited without prior written permission
+  from the copyright holder. No guarantee or support is provided to anyone who
+  redistributes the Software.
+- Unofficial / Prototype / Use at Your Own Risk: This is an unofficial
+  prototype unaffiliated with SEGA Corporation. Use may be subject to penalties
+  by game operators. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+  KIND, AND THE COPYRIGHT HOLDER SHALL NOT BE LIABLE FOR ANY DAMAGES OR
+  PENALTIES ARISING FROM ITS USE.
+- Third-Party Open Source Software: Bundled third-party components (including
+  PySide6 / Qt 6 under GNU LGPL v3, Python under PSF-2.0, OpenSSL under
+  Apache-2.0, etc.) remain subject to their respective licenses as detailed in
+  THIRD_PARTY_NOTICES.md and the licenses/ directory. Nothing in this license
+  restricts user rights granted under GNU LGPL v3 regarding library replacement
+  and reverse engineering for debugging such modifications.

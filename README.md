@@ -45,7 +45,7 @@
 
 ---
 
-## 主な特徴（`v0.0.20`）
+## 主な特徴（`v0.0.21`）
 
 ### 1. プロセス非介入・読み取り専用設計
 - **描画**: `PySide6`（Qt 6 `LGPLv3`）+ Win32 拡張スタイル（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE`）による独立透過ウィンドウ
@@ -159,7 +159,7 @@ python run_key_overlay.py --log-jsonl logs/input_session.jsonl
 
 ### 2. 手元の Windows PC で EXE フォルダをビルドする
 
-リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、依存パッケージ導入・ユニットテスト実行・PyInstaller（`--onedir`、未使用／GPL 専用 Qt バイナリ除外済み）ビルド・ライセンス文書同梱まで自動完了し、`dist\NGSKeyDisplayOverlay_v0.0.20\` が生成されます。
+リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、依存パッケージ導入・ユニットテスト実行・PyInstaller（`--onedir`、未使用／GPL 専用 Qt バイナリ除外済み）ビルド・ライセンス文書同梱まで自動完了し、`dist\NGSKeyDisplayOverlay_v0.0.21\` が生成されます。
 
 ### 3. ユニットテスト実行
 
@@ -177,7 +177,7 @@ python -m unittest discover -s key_overlay/tests -v
 ├── requirements.txt               # 実行依存パッケージ (PySide6)
 ├── requirements-build.txt         # ビルド依存パッケージ (PySide6 + PyInstaller)
 ├── 使い方説明書.md / .pdf          # 一般ユーザー向け図解つきマニュアル
-├── LICENSE                        # 本アプリ本体のライセンス (MIT License)
+├── LICENSE                        # 本アプリ本体の利用規約・ライセンス (All Rights Reserved / 二次配布禁止)
 ├── THIRD_PARTY_NOTICES.md         # 同梱 OSS 著作権表示・LGPLv3 案内・商標免責
 ├── licenses/                      # 同梱 OSS ライセンス全文 (LGPL-3.0 / GPL-3.0 / PSF-2.0 / Apache-2.0)
 ├── presets/                       # 同梱プリセット JSON
@@ -224,5 +224,6 @@ python -m unittest discover -s key_overlay/tests -v
   - 本ソフトウェアは個人制作の非公式外部ツールであり、**株式会社セガ（SEGA Corporation）およびその関連会社とは一切関係ありません**（公認・監修・提携等を受けたものではありません）。
   - 本ソフトウェアにはゲーム本体の画像・アイコン・フォント・音声・内部データ等の著作物は一切含まれていません。
   - 本リポジトリおよびドキュメントに記載されている会社名・製品名・サービス名（『PSO2 ニュージェネシス』『PHANTASY STAR ONLINE 2 NEW GENESIS』『ファンタシースターオンライン2』等）は、株式会社セガまたは各権利者の登録商標もしくは商標です。
-- **ソースコードおよび同梱サードパーティ・オープンソースライセンス**:
-  - 本リポジトリのファイル構成に含まれる `LICENSE` および同梱の外部ランタイム（`PySide6` / `Qt 6`：`LGPLv3`、`Python`：`PSF License v2`、`OpenSSL`：`Apache-2.0`、`libffi`：`MIT` 等）の著作権表示・ライセンス全文は [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) および [`licenses/`](./licenses/) ディレクトリをご参照ください。なお、配布パッケージの二次配布は禁止しております。
+- **本ソフトウェアのライセンス（All Rights Reserved / 二次配布禁止）および同梱 OSS ライセンス**:
+  - 本ソフトウェア本体（ソースコード・実行ファイル・ドキュメント）の権利はすべて著作権者（`Copyright (c) 2026 sialuron`）に留保されており、**個人利用のみ許可・二次配布禁止** です。詳細は **[`LICENSE`](./LICENSE)** をご確認ください。
+  - 同梱の外部ランタイム（`PySide6` / `Qt 6`：`LGPLv3`、`Python`：`PSF License v2`、`OpenSSL`：`Apache-2.0`、`libffi`：`MIT` 等）の著作権表示・ライセンス全文・LGPLv3 に基づく差し替え案内は [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) および [`licenses/`](./licenses/) ディレクトリをご参照ください。
