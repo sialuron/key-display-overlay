@@ -45,7 +45,7 @@
 
 ---
 
-## 主な特徴（`v0.0.21`）
+## 主な特徴（`v0.0.22`）
 
 ### 1. プロセス非介入・読み取り専用設計
 - **描画**: `PySide6`（Qt 6 `LGPLv3`）+ Win32 拡張スタイル（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE`）による独立透過ウィンドウ
@@ -159,7 +159,7 @@ python run_key_overlay.py --log-jsonl logs/input_session.jsonl
 
 ### 2. 手元の Windows PC で EXE フォルダをビルドする
 
-リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、依存パッケージ導入・ユニットテスト実行・PyInstaller（`--onedir`、未使用／GPL 専用 Qt バイナリ除外済み）ビルド・ライセンス文書同梱まで自動完了し、`dist\NGSKeyDisplayOverlay_v0.0.21\` が生成されます。
+リポジトリ内の **`build_exe.bat`** をダブルクリック（または PowerShell で `.\build_exe.bat`）するだけで、依存パッケージ導入・ユニットテスト実行・PyInstaller（`--onedir`、未使用／GPL 専用 Qt バイナリ除外済み）ビルド・ライセンス文書同梱まで自動完了し、`dist\NGSKeyDisplayOverlay_v0.0.22\` が生成されます。
 
 ### 3. ユニットテスト実行
 
